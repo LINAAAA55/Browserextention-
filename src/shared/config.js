@@ -15,6 +15,10 @@ TrustGuard.config = {
   PHISHING_GATE_THRESHOLD: 40,
   GATE_CAP: 30,
 
+  // Lookalike gate: on a domain that imitates Amazon (e.g. "amaz0n-deals.shop")
+  // the final Trust Score can never exceed LOOKALIKE_CAP.
+  LOOKALIKE_CAP: 10,
+
   // Placeholder score returned by modules that are not implemented yet.
   PLACEHOLDER_SCORE: 50
 };
