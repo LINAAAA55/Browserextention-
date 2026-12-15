@@ -12,8 +12,9 @@ capped at **10** and a red warning bar is shown on the page. Otherwise, if the
 Phishing score drops below 40, the final score is capped at 30. On pages that
 are not Amazon product pages, only the Phishing check runs.
 
-> Status: the **Phishing & URL Guard** is implemented. The other modules still
-> return placeholder scores (50). The ML fake-review backend comes last.
+> Status: the **Phishing & URL Guard** and **Seller Trust Signals** are
+> implemented. The Scam Ad and Review modules still return placeholder scores
+> (50). The ML fake-review backend comes last.
 
 ## Phishing & URL Guard
 
@@ -41,6 +42,34 @@ sponsored ads for:
 | "Contact me directly / off Amazon" text | −25 |
 | Off-platform payment (Western Union, Zelle, gift cards, crypto, ...) | −25 |
 | Email address | −10 |
+
+## Seller Trust Signals
+
+Runs on Amazon product pages (`src/modules/sellerTrust.js`) and gives the
+**SellerScore** (0–100), worth 15% of the Trust Score. It starts at 100 and
+each problem takes points off; the popup lists every deduction with its points,
+problems first.
+
+| Signal | Effect |
+|---|---|
+| Sold by Amazon | no rating check needed |
+| Seller rating ≥ 95% / 90–94% / 80–89% / below 80% positive | 0 / −10 / −25 / −40 |
+| Seller ratings ≥ 1,000 / 100–999 / 20–99 / below 20 / none ("Just launched") | 0 / −5 / −15 / −25 / −30 |
+| Third-party seller with no rating shown / no rating count shown | −15 / −5 |
+| Seller name not shown | −10 |
+| Fulfilled by Amazon / shipped by the seller | 0 / −10 |
+| Returns through Amazon (free returns, "Returnable until ...", 30-day refund/replacement) | 0 |
+| Seller's own return policy / no return policy shown / non-returnable | −5 / −5 / −15 |
+
+If no seller details are found at all, the SellerScore is left out and the
+other weights are scaled up, instead of guessing.
+
+Amazon uses several buy-box layouts, so each value is looked up through a list
+of selectors (the current `offer-display-feature` layout, the older tabular buy
+box, and the one-line `#merchant-info` text), then read with text patterns that
+also cover amazon.de, .fr, .es and .it wording. The seller rating is only read
+next to the words "% positive", so the product's own review count is never
+mistaken for the seller's.
 
 ## Tests
 
@@ -76,7 +105,7 @@ src/shared/config.js            weights, phishing gate, backend URL
 src/shared/score.js             Trust Score formula
 src/modules/phishing.js         Heuristic 1: Phishing & URL Guard (all pages)
 src/modules/scamAds.js          Heuristic 2: Scam Ad Detector
-src/modules/sellerTrust.js      Heuristic 3: Seller Trust Signals
+src/modules/sellerTrust.js      Heuristic 3: Seller Trust Signals (SellerScore)
 src/modules/reviews.js          ML: Fake Review Detector (calls the backend)
 src/content/banner.js           red warning bar for lookalike domains
 src/content/content.js          runs the modules, computes the score
