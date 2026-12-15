@@ -56,7 +56,10 @@ function render(report) {
     if (result && result.signals && result.signals.length) {
       const ul = document.createElement("ul");
       ul.className = "signals";
-      for (const s of result.signals) {
+      // Problems first, so the popup shows why a score dropped before anything else.
+      const order = { bad: 0, info: 1, good: 2 };
+      const sorted = [...result.signals].sort((a, b) => (order[a.level] ?? 1) - (order[b.level] ?? 1));
+      for (const s of sorted) {
         const item = document.createElement("li");
         item.className = s.level;
         item.textContent = s.text;
