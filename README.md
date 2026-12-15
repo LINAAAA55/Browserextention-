@@ -7,12 +7,48 @@ A Chrome extension (Manifest V3) that gives Amazon product pages an explainable
 TrustScore = 0.50 × ReviewScore + 0.20 × PhishingScore + 0.15 × AdScore + 0.15 × SellerScore
 ```
 
-If the Phishing score drops below 40, the final score is capped at 30
-(a lookalike site should never look trustworthy). On pages that are not Amazon
-product pages, only the Phishing check runs.
+If the domain imitates Amazon (e.g. `amaz0n-deals.shop`), the final score is
+capped at **10** and a red warning bar is shown on the page. Otherwise, if the
+Phishing score drops below 40, the final score is capped at 30. On pages that
+are not Amazon product pages, only the Phishing check runs.
 
-> Status: **skeleton**. The modules return placeholder scores (50). The only real
-> check so far is HTTPS. The ML fake-review backend comes last.
+> Status: the **Phishing & URL Guard** is implemented. The other modules still
+> return placeholder scores (50). The ML fake-review backend comes last.
+
+## Phishing & URL Guard
+
+Runs on every page (`src/modules/phishing.js`):
+
+| Check | Effect |
+|---|---|
+| Official Amazon domain (amazon.com, .co.uk, .de, .co.jp, ... and amzn.to, media-amazon.com, ...) | confirmed as genuine |
+| Lookalike domain: brand name in a non-Amazon domain (`amazon-deals.shop`), homoglyphs (`amaz0n`, `arnazon`, Cyrillic `а` via punycode), one-letter typos (`amazn`, `amzaon`) | score 0, Trust Score capped at 10, in-page warning |
+| No HTTPS | −40 |
+| IP address as host, `@` in the URL | −30 each |
+| Punycode (`xn--`) domain | −15 |
+| 3+ subdomain levels, 2+ hyphens in the domain, risky TLD (.shop, .xyz, .top, ...) | −10 each |
+| URL length (without query) > 75 / > 150 characters | −5 / −15 |
+| Query parameter pointing to another site (open redirect), meta refresh to another site | −15 / −20 |
+| HTTP redirects before the page | shown as info |
+
+On genuine Amazon store pages it also scans the seller description, Q&A and
+sponsored ads for:
+
+| Finding | Effect |
+|---|---|
+| Link to a non-Amazon site | −15 |
+| WhatsApp / Telegram / phone number | −25 |
+| "Contact me directly / off Amazon" text | −25 |
+| Off-platform payment (Western Union, Zelle, gift cards, crypto, ...) | −25 |
+| Email address | −10 |
+
+## Tests
+
+```
+node --test tests/*.test.js
+```
+
+Needs Node 18 or later, no packages to install.
 
 ## Load the extension in Chrome
 
@@ -42,9 +78,11 @@ src/modules/phishing.js         Heuristic 1: Phishing & URL Guard (all pages)
 src/modules/scamAds.js          Heuristic 2: Scam Ad Detector
 src/modules/sellerTrust.js      Heuristic 3: Seller Trust Signals
 src/modules/reviews.js          ML: Fake Review Detector (calls the backend)
+src/content/banner.js           red warning bar for lookalike domains
 src/content/content.js          runs the modules, computes the score
 src/background/service-worker.js stores reports, badge, backend calls
 src/popup/                      popup UI
+tests/                          unit tests (node --test)
 ```
 
 Each module exposes `analyze(...)` and returns:

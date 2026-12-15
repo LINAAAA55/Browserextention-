@@ -27,10 +27,16 @@ function render(report) {
 
   document.getElementById("page-kind").textContent = report.isAmazonProductPage
     ? "Amazon product page"
-    : "Phishing check only";
+    : report.lookalike
+      ? "Fake Amazon site"
+      : "Phishing check only";
   scoreEl.textContent = report.trustScore ?? "--";
   scoreEl.className = "score " + scoreClass(report.trustScore);
-  document.getElementById("gate-warning").hidden = !report.gated;
+  const gate = document.getElementById("gate-warning");
+  gate.hidden = !report.gated;
+  gate.textContent = report.gateReason === "lookalike"
+    ? "Capped at 10: this domain imitates Amazon"
+    : "Capped at 30: this site looks like phishing";
   document.getElementById("latency").textContent = `Analysed in ${report.latencyMs} ms`;
 
   for (const { key, label, weight } of MODULES) {

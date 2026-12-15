@@ -1,8 +1,9 @@
 // Trust Score formula: combines the four sub-scores (each 0-100) into one 0-100 score.
 self.TrustGuard = self.TrustGuard || {};
 
-TrustGuard.computeTrustScore = function (subScores) {
-  const { WEIGHTS, PHISHING_GATE_THRESHOLD, GATE_CAP } = TrustGuard.config;
+// options.lookalike: true when the Phishing module found a lookalike domain.
+TrustGuard.computeTrustScore = function (subScores, options = {}) {
+  const { WEIGHTS, PHISHING_GATE_THRESHOLD, GATE_CAP, LOOKALIKE_CAP } = TrustGuard.config;
 
   // Only weight the modules that produced a score (e.g. on non-Amazon pages
   // only phishing runs). Weights are renormalised so the result stays 0-100.
@@ -15,14 +16,20 @@ TrustGuard.computeTrustScore = function (subScores) {
       totalWeight += weight;
     }
   }
-  if (totalWeight === 0) return { score: null, gated: false };
+  if (totalWeight === 0) return { score: null, gated: false, gateReason: null };
 
   let score = Math.round(weighted / totalWeight);
 
   // Phishing acts as a gate that caps the score.
+  let gateReason = null;
   const phishing = subScores.phishing;
-  const gated = typeof phishing === "number" && phishing < PHISHING_GATE_THRESHOLD;
-  if (gated) score = Math.min(score, GATE_CAP);
+  if (options.lookalike) {
+    score = Math.min(score, LOOKALIKE_CAP);
+    gateReason = "lookalike";
+  } else if (typeof phishing === "number" && phishing < PHISHING_GATE_THRESHOLD) {
+    score = Math.min(score, GATE_CAP);
+    gateReason = "phishing";
+  }
 
-  return { score, gated };
+  return { score, gated: gateReason !== null, gateReason };
 };
