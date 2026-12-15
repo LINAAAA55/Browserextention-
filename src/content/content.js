@@ -26,7 +26,18 @@
   }
 
   if (isProduct) {
-    modules.ad = TG.scamAds.analyze(document);
+    // Countdown end times seen on earlier visits to this product, so a timer
+    // that restarts on reload can be caught.
+    const asin = (/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i.exec(window.location.pathname) || [])[1];
+    const timerKey = `adTimers:${(asin || "").toUpperCase()}`;
+    let previousTimers = {};
+    try { previousTimers = (await chrome.storage.local.get(timerKey))[timerKey] || {}; } catch (_) { /* storage unavailable */ }
+    modules.ad = TG.scamAds.analyze(document, { previousTimers });
+    const timerState = modules.ad.timerState;
+    delete modules.ad.timerState;
+    if (asin && Object.keys(timerState).length > 0) {
+      chrome.storage.local.set({ [timerKey]: timerState }).catch(() => {});
+    }
     modules.seller = TG.sellerTrust.analyze(document);
     modules.review = await TG.reviews.analyze(document);
   }
