@@ -1,0 +1,15 @@
+body { width: 320px; margin: 0; padding: 12px 14px; font: 13px/1.4 system-ui, sans-serif; color: #202124; }
+header { display: flex; justify-content: space-between; align-items: baseline; }
+h1 { font-size: 16px; margin: 0; }
+h2 { font-size: 13px; margin: 12px 0 6px; }
+.muted { color: #5f6368; font-size: 11px; }
+.score-box { text-align: center; padding: 12px 0; border-bottom: 1px solid #e0e0e0; }
+.score { font-size: 44px; font-weight: 700; }
+.score.good { color: #1e8e3e; } .score.mid { color: #f29900; } .score.bad { color: #d93025; }
+.warning { margin-top: 6px; color: #d93025; font-weight: 600; }
+.modules { list-style: none; padding: 0; margin: 0; }
+.modules li { padding: 6px 0; border-bottom: 1px solid #f1f3f4; }
+.row { display: flex; justify-content: space-between; font-weight: 600; }
+.signals { margin: 4px 0 0; padding-left: 16px; font-size: 11px; color: #5f6368; }
+.signals .good { color: #1e8e3e; } .signals .bad { color: #d93025; }
+footer { margin-top: 10px; }

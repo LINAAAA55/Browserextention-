@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>TrustGuard AI</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header>
+    <h1>TrustGuard AI</h1>
+    <span id="page-kind" class="muted"></span>
+  </header>
+
+  <section class="score-box">
+    <div id="trust-score" class="score">--</div>
+    <div class="muted">Trust Score / 100</div>
+    <div id="gate-warning" class="warning" hidden>Capped: this site looks like phishing</div>
+  </section>
+
+  <section>
+    <h2>Sub-scores</h2>
+    <ul id="modules" class="modules"></ul>
+  </section>
+
+  <footer class="muted">
+    <div>TrustScore = 0.50 Review + 0.20 Phishing + 0.15 Ad + 0.15 Seller</div>
+    <div id="latency"></div>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>
