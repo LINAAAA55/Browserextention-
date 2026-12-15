@@ -12,9 +12,9 @@ capped at **10** and a red warning bar is shown on the page. Otherwise, if the
 Phishing score drops below 40, the final score is capped at 30. On pages that
 are not Amazon product pages, only the Phishing check runs.
 
-> Status: the **Phishing & URL Guard** and **Seller Trust Signals** are
-> implemented. The Scam Ad and Review modules still return placeholder scores
-> (50). The ML fake-review backend comes last.
+> Status: the **Phishing & URL Guard**, **Scam Ad Detector** and **Seller
+> Trust Signals** are implemented. The Review module still returns a
+> placeholder score (50). The ML fake-review backend comes last.
 
 ## Phishing & URL Guard
 
@@ -42,6 +42,35 @@ sponsored ads for:
 | "Contact me directly / off Amazon" text | −25 |
 | Off-platform payment (Western Union, Zelle, gift cards, crypto, ...) | −25 |
 | Email address | −10 |
+
+## Scam Ad Detector
+
+Runs on Amazon product pages (`src/modules/scamAds.js`) and gives the
+**AdScore** (0–100), worth 15% of the Trust Score. It starts at 100 and each
+problem takes points off; the popup lists every deduction with its points,
+problems first.
+
+| Signal | Effect |
+|---|---|
+| Countdown timer that restarts on reload (end time later than on the last visit, or still running after it should have ended) | −35 |
+| Countdown timer in the seller's own text (title, bullets, description, A+ content) or in an ad | −25 |
+| Amazon's own deal timer (Lightning / Limited time deal) | shown as info, checked again on every reload |
+| Discount over 80% (savings badge, or list price vs. price) | −30 |
+| Discount of 70–80% | −10 |
+| Savings badge that does not match the prices (more than 5 points apart) | −10 |
+| "N% off" claim over 80% written in the listing or an ad | −20 |
+| Urgency wording ("hurry", "only 2 left", "today only", "limited time offer", "N people viewing this", ... in EN, FR, DE, ES, IT): 1 / 2 / 3+ phrases | −10 / −15 / −25 |
+| Sponsored ad links that leave Amazon: 1–2 / 3+ sites | −20 / −30 |
+
+Only text the seller or advertiser controls is scanned for urgency and timers,
+so Amazon's own "Only 3 left in stock" message never counts. Ad links are
+followed through Amazon's own ad redirects (`/sspa/click?url=...`,
+`amazon-adsystem.com`) to the real destination. To catch timers that restart,
+the end time of each countdown is kept per product (ASIN) in
+`chrome.storage.local` and compared on the next visit.
+
+If no listing text, price or ads are found, the AdScore is left out and the
+other weights are scaled up.
 
 ## Seller Trust Signals
 
@@ -104,7 +133,7 @@ manifest.json                   MV3 manifest
 src/shared/config.js            weights, phishing gate, backend URL
 src/shared/score.js             Trust Score formula
 src/modules/phishing.js         Heuristic 1: Phishing & URL Guard (all pages)
-src/modules/scamAds.js          Heuristic 2: Scam Ad Detector
+src/modules/scamAds.js          Heuristic 2: Scam Ad Detector (AdScore)
 src/modules/sellerTrust.js      Heuristic 3: Seller Trust Signals (SellerScore)
 src/modules/reviews.js          ML: Fake Review Detector (calls the backend)
 src/content/banner.js           red warning bar for lookalike domains
