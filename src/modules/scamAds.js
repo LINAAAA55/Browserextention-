@@ -1,4 +1,4 @@
-// Heuristic Module 2: Scam Ad Detector (Amazon product pages only).
+// Heuristic Module 2: Scam Ad Detector (product pages of any shop).
 //
 // Looks for the pressure tricks that scam listings and ads use, and turns them
 // into an AdScore (0-100):
@@ -16,6 +16,11 @@
 // Amazon's own stock and deal messages ("Only 3 left in stock - order soon",
 // the Lightning Deal timer) are not counted against the listing: only text the
 // seller or advertiser controls is scanned for urgency and timers.
+//
+// Each shop lays its page out differently, so the selectors come from a
+// layout: Amazon, eBay, Etsy, AliExpress, or a generic layout for independent
+// shops (Shopify, WooCommerce, ...), where the whole page is the seller's own
+// and countdown or "N people viewing" widgets are scanned too.
 self.TrustGuard = self.TrustGuard || {};
 
 (function () {
@@ -65,6 +70,65 @@ self.TrustGuard = self.TrustGuard || {};
       "#corePrice_desktop .savingsPercentage",
       "#regularprice_savings", "#dealprice_savings", ".savingsPercentage"
     ]
+  };
+
+  // Layouts. Each has the same keys as SELECTORS (the Amazon layout), plus
+  // platform: the marketplace's name, whose own deal timers are not the
+  // seller's ("" for an independent shop, where everything is the seller's).
+  const LAYOUTS = {
+    amazon: { platform: "Amazon", ...SELECTORS },
+    ebay: {
+      platform: "eBay",
+      sellerText: [".x-item-title__mainTitle", "h1.x-item-title", ".x-item-condition-text", "[data-testid='x-item-title']"],
+      ads: [],
+      amazonDeal: [".x-end-time", ".ux-timer", "[data-testid='x-end-time']"],
+      price: [".x-price-primary", "[data-testid='x-price-primary']", "[itemprop='price']"],
+      listPrice: [".x-additional-info .ux-textspans--STRIKETHROUGH", ".x-price-transparency .ux-textspans--STRIKETHROUGH", ".ux-textspans--STRIKETHROUGH"],
+      savings: [".x-additional-info .ux-textspans--EMPHASIS", ".x-price-transparency--discount"]
+    },
+    etsy: {
+      platform: "Etsy",
+      sellerText: ["h1[data-buy-box-listing-title]", "[data-id='description-text']", "#wt-content-toggle-product-details-read-more"],
+      ads: [],
+      amazonDeal: ["[data-buy-box-region='price'] [class*='countdown' i]", "[data-selector='listing-page-sale-countdown']"],
+      price: ["[data-buy-box-region='price'] [data-selector='price-only'] .currency-value", "[data-buy-box-region='price'] .wt-text-title-larger", "[data-selector='price-only']"],
+      listPrice: ["[data-buy-box-region='price'] .wt-text-strikethrough", "[data-buy-box-region='price'] [class*='strikethrough' i]"],
+      savings: ["[data-buy-box-region='price'] [class*='discount' i]"]
+    },
+    aliexpress: {
+      platform: "AliExpress",
+      sellerText: ["[data-pl='product-title']", "#product-description", "[class*='description--origin-part' i]"],
+      ads: [],
+      amazonDeal: ["[class*='price--wrap' i] [class*='countdown' i]", "[class*='countdown' i]", "[class*='time-limit' i]"],
+      price: ["[class*='price--current' i]", ".product-price-current", "[class*='price-default--current' i]"],
+      listPrice: ["[class*='price--original' i]", ".product-price-original", "[class*='price-default--original' i]"],
+      savings: ["[class*='price--discount' i]", ".product-price-mark"]
+    },
+    shop: {
+      platform: "",
+      sellerText: [
+        "h1", "[itemprop='description']", ".product-description", ".product__description", ".product-single__description",
+        "#tab-description", ".woocommerce-product-details__short-description", "[class*='product-description' i]",
+        "[class*='product__description' i]", "[class*='announcement' i]",
+        // Countdown, scarcity and "N people are viewing" widgets that shop apps add.
+        "[class*='countdown' i]", "[class*='timer' i]", "[class*='urgency' i]", "[class*='scarcity' i]",
+        "[class*='stock-count' i]", "[class*='stock_count' i]", "[class*='inventory-count' i]",
+        "[class*='visitor' i]", "[class*='viewing' i]", "[class*='sales-pop' i]", "[class*='sold-count' i]"
+      ],
+      ads: [],
+      amazonDeal: [],
+      timerWidgets: ["[class*='countdown' i]", "[class*='timer' i]", "[id*='countdown' i]"],
+      price: [
+        ".price ins .amount", ".price-item--sale", "[class*='sale-price' i]", "[class*='price--sale' i]",
+        "[class*='current-price' i]", "[class*='price__current' i]", ".product__price", ".product-price", ".price"
+      ],
+      listPrice: [
+        ".price del .amount", ".price del", ".price-item--regular", "s.price-item", "[class*='compare-at' i]",
+        "[class*='compare_at' i]", "[class*='price--compare' i]", "[class*='was-price' i]", "[class*='old-price' i]",
+        "[class*='original-price' i]", "[class*='regular-price' i]"
+      ],
+      savings: ["[class*='saving' i]", "[class*='discount-percent' i]", "[class*='price--discount' i]", ".badge--sale", ".onsale"]
+    }
   };
 
   // ---------------------------------------------------------------------------
@@ -179,8 +243,22 @@ self.TrustGuard = self.TrustGuard || {};
 
   // Finds a countdown ("Ends in 02:13:45", "Offer ends in 5h 12m 3s") and
   // returns the seconds left, or null.
-  function parseCountdown(text) {
+  // options.widget: the text comes from an element that is a countdown (its
+  // class says so), so a bare "05 : 13 : 45" or "2 Days 05 Hours" counts too.
+  function parseCountdown(text, options = {}) {
     text = clean(text);
+    if (options.widget) {
+      const bare = /\b(\d{1,2})\s*[:h]\s*([0-5]\d)\s*[:m]\s*([0-5]\d)\b/i.exec(text);
+      if (bare) {
+        const days = /(\d{1,3})\s*(?:days?|d|jours?|j|tage?)\b/i.exec(text.slice(0, bare.index));
+        const seconds = (days ? parseInt(days[1], 10) * 86400 : 0) +
+          parseInt(bare[1], 10) * 3600 + parseInt(bare[2], 10) * 60 + parseInt(bare[3], 10);
+        return { seconds, text: snippet(text, bare.index, bare[0].length) };
+      }
+      const units = new RegExp("(?:\\d+\\s*" + UNIT_WORDS + "\\.?\\b[\\s,:]*){2,4}", "i").exec(text);
+      const parsed = units && parseCountdown("ends in " + units[0]);
+      if (parsed) return { seconds: parsed.seconds, text: snippet(text, units.index, units[0].trim().length) };
+    }
     let m = CLOCK.exec(text) || CLOCK_AFTER.exec(text);
     if (m) {
       const [a, b, c] = [m[1], m[2], m[3]].map((x) => (x == null ? null : parseInt(x, 10)));
@@ -257,6 +335,19 @@ self.TrustGuard = self.TrustGuard || {};
     return null;
   }
 
+  // Price from JSON-LD offers (Product.offers.price or lowPrice).
+  function jsonLdPrice(items) {
+    for (const item of items || []) {
+      const value = item && (item.price ?? item.lowPrice);
+      const type = item && item["@type"];
+      if (value != null && /Offer/.test(Array.isArray(type) ? type.join(" ") : String(type || ""))) {
+        const n = parseFloat(String(value).replace(",", "."));
+        if (Number.isFinite(n) && n > 0) return n;
+      }
+    }
+    return null;
+  }
+
   function linksOf(node) {
     if (!node) return [];
     const links = [];
@@ -272,9 +363,13 @@ self.TrustGuard = self.TrustGuard || {};
   // options.previousTimers: what this module stored for the same product on an
   // earlier visit ({ seller: { endAt, reset }, amazon: { endAt, reset } }).
   // options.now: current time in ms (for tests).
+  // options.layout: one of LAYOUTS (default: Amazon).
+  // options.jsonLd: JSON-LD items of the page, used for the price when the layout finds none.
   function extract(doc, options = {}) {
     const now = options.now ?? Date.now();
+    const L = options.layout || LAYOUTS.amazon;
     const facts = {
+      platform: L.platform,
       sellerTextFound: false,
       adsFound: 0,
       priceFound: false,
@@ -289,9 +384,9 @@ self.TrustGuard = self.TrustGuard || {};
     };
     if (!doc || typeof doc.querySelectorAll !== "function") return facts;
 
-    const sellerNodes = all(doc, SELECTORS.sellerText);
-    const adNodes = all(doc, SELECTORS.ads);
-    const dealNodes = all(doc, SELECTORS.amazonDeal);
+    const sellerNodes = all(doc, L.sellerText);
+    const adNodes = all(doc, L.ads);
+    const dealNodes = all(doc, L.amazonDeal).filter((n) => !sellerNodes.includes(n));
     facts.sellerTextFound = sellerNodes.length > 0;
     facts.adsFound = adNodes.length;
 
@@ -310,13 +405,20 @@ self.TrustGuard = self.TrustGuard || {};
         (prev.reset || now > prev.endAt + 60 * 1000 || endAt > prev.endAt + 120 * 1000));
       facts.timers.push({ area, seconds: found.seconds, endAt, text: found.text, reset });
     };
-    addTimer("seller", parseCountdown(sellerText) || parseCountdown(adText));
+    const widgetTimer = () => {
+      for (const n of all(doc, L.timerWidgets || [])) {
+        const t = parseCountdown(n.textContent, { widget: true });
+        if (t) return t;
+      }
+      return null;
+    };
+    addTimer("seller", parseCountdown(sellerText) || parseCountdown(adText) || widgetTimer());
     addTimer("amazon", parseCountdown(dealNodes.map((n) => clean(n.textContent)).join(" \n ")));
 
     // Prices and discount
-    facts.price = parsePrice(textOf(doc, SELECTORS.price));
-    facts.listPrice = parsePrice(textOf(doc, SELECTORS.listPrice));
-    const savings = /(\d{1,3})\s*%/.exec(textOf(doc, SELECTORS.savings));
+    facts.price = parsePrice(textOf(doc, L.price)) ?? jsonLdPrice(options.jsonLd);
+    facts.listPrice = parsePrice(textOf(doc, L.listPrice));
+    const savings = /(\d{1,3})\s*%/.exec(textOf(doc, L.savings));
     facts.shownSavings = savings ? parseInt(savings[1], 10) : null;
     facts.priceFound = facts.price != null;
     let computed = null;
@@ -389,6 +491,8 @@ self.TrustGuard = self.TrustGuard || {};
       };
     }
 
+    const platform = facts.platform ?? "Amazon";
+
     // 1. Countdown timers
     const sellerTimer = facts.timers.find((t) => t.area === "seller");
     const amazonTimer = facts.timers.find((t) => t.area === "amazon");
@@ -396,10 +500,12 @@ self.TrustGuard = self.TrustGuard || {};
       out.penalty(35, "Countdown timer restarted after reload: the deadline is fake");
     }
     if (sellerTimer) {
-      out.penalty(25, `Countdown timer in the seller's or advertiser's own text ("${sellerTimer.text}")`);
+      out.penalty(25, platform
+        ? `Countdown timer in the seller's or advertiser's own text ("${sellerTimer.text}")`
+        : `Countdown timer on the shop's page ("${sellerTimer.text}")`);
     }
     if (amazonTimer && !amazonTimer.reset) {
-      out.info(`Amazon deal timer: ends in ${formatDuration(amazonTimer.seconds)} (checked again on reload)`);
+      out.info(`${platform} deal timer: ends in ${formatDuration(amazonTimer.seconds)} (checked again on reload)`);
     }
     if (facts.timers.length === 0) out.good("No countdown timers");
 
@@ -439,9 +545,9 @@ self.TrustGuard = self.TrustGuard || {};
     const ext = facts.externalAds;
     if (ext.length > 0) {
       const points = ext.length >= 3 ? 30 : 20;
-      out.penalty(points, `Sponsored ad links leave Amazon (${ext.slice(0, 2).join(", ")}${ext.length > 2 ? ", ..." : ""})`);
+      out.penalty(points, `Sponsored ad links leave ${platform} (${ext.slice(0, 2).join(", ")}${ext.length > 2 ? ", ..." : ""})`);
     } else if (facts.adsFound > 0) {
-      out.good(`All sponsored ads on the page (${facts.adsFound}) stay on Amazon`);
+      out.good(`All sponsored ads on the page (${facts.adsFound}) stay on ${platform}`);
     }
 
     return {
@@ -472,6 +578,7 @@ self.TrustGuard = self.TrustGuard || {};
 
     // Exposed for tests.
     SELECTORS,
+    LAYOUTS,
     parsePrice,
     parseCountdown,
     findDiscountClaim,

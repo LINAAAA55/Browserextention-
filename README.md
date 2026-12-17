@@ -16,12 +16,12 @@ Where each module runs:
 
 | Page | Phishing | Reviews | Ads | Seller |
 |---|---|---|---|---|
-| Amazon product page | ✓ | ✓ | ✓ | ✓ |
-| Product page of any other shop (Shopify, WooCommerce, eBay, Etsy, Walmart, ...) | ✓ | ✓ | – | – |
+| Product page on Amazon, eBay, Etsy, AliExpress (their own page layouts) | ✓ | ✓ | ✓ | ✓ |
+| Product page of any other shop (Shopify, WooCommerce, ..., generic layout) | ✓ | ✓ | ✓ | ✓ |
 | Any other page | ✓ | – | – | – |
 
-The Ad and Seller modules read Amazon's own page layout, so on other shops
-they are left out and the other weights are scaled up.
+When a module finds nothing to judge on a page, it is left out and the other
+weights are scaled up.
 
 > Status: the **Phishing & URL Guard**, **Scam Ad Detector** and **Seller
 > Trust Signals** are implemented. The **Fake Review Detector** calls a local
@@ -61,7 +61,7 @@ sponsored ads for:
 
 ## Scam Ad Detector
 
-Runs on Amazon product pages (`src/modules/scamAds.js`) and gives the
+Runs on product pages of any shop (`src/modules/scamAds.js`) and gives the
 **AdScore** (0–100), worth 15% of the Trust Score. It starts at 100 and each
 problem takes points off; the popup lists every deduction with its points,
 problems first.
@@ -88,10 +88,27 @@ the end time of each countdown is kept per product (ASIN) in
 If no listing text, price or ads are found, the AdScore is left out and the
 other weights are scaled up.
 
+### Ads outside Amazon
+
+The same checks and points apply, read through the layout of each shop:
+
+| Shop | Seller's own text | Platform deal timer (info only) | Prices |
+|---|---|---|---|
+| eBay | item title | auction / deal end time | price, strikethrough price |
+| Etsy | title, description | sale countdown | price, strikethrough price |
+| AliExpress | title, description | sale countdown | current, original and discount price |
+| Any other shop | heading, description, announcement bar, and countdown, "N people viewing", stock-counter and sales-pop widgets | – | sale and compare-at price (Shopify, WooCommerce, ...), or the JSON-LD offer price |
+
+On an independent shop the whole page is the seller's, so a countdown widget
+counts against it even when it only shows digits (`00 : 09 : 59`). Its end time
+is kept per page address, so a timer that restarts on reload is caught there too.
+
 ## Seller Trust Signals
 
-Runs on Amazon product pages (`src/modules/sellerTrust.js`) and gives the
-**SellerScore** (0–100), worth 15% of the Trust Score. It starts at 100 and
+Runs on product pages of any shop and gives the **SellerScore** (0–100),
+worth 15% of the Trust Score. On Amazon it reads the buy box
+(`src/modules/sellerTrust.js`, below); on other shops see *Seller checks
+outside Amazon*. It starts at 100 and
 each problem takes points off; the popup lists every deduction with its points,
 problems first.
 
@@ -115,6 +132,37 @@ box, and the one-line `#merchant-info` text), then read with text patterns that
 also cover amazon.de, .fr, .es and .it wording. The seller rating is only read
 next to the words "% positive", so the product's own review count is never
 mistaken for the seller's.
+
+### Seller checks outside Amazon
+
+`src/modules/shopSeller.js`, same 100-point start.
+
+**eBay, Etsy, AliExpress** (the third-party seller):
+
+| Signal | Effect |
+|---|---|
+| Seller rating ≥ 95% / 90–94% / 80–89% / below 80% positive (Etsy stars × 20, so 4.8★ = 96%) | 0 / −10 / −25 / −40 |
+| Ratings (eBay feedback score) or sales (Etsy): ≥ 1,000 / 100–999 / 20–99 / below 20 / none | 0 / −5 / −15 / −25 / −30 |
+| No rating shown / new seller | −15 / −30 |
+| Seller name not shown | −10 |
+| Returns accepted / no return policy shown / returns not accepted | 0 / −5 / −15 |
+| eBay Money Back Guarantee, Etsy Purchase Protection, AliExpress Buyer Protection | shown as info |
+
+**Any other shop** (the shop is the seller), from its links, structured data and text:
+
+| Signal | Effect |
+|---|---|
+| No email, phone number or address anywhere (links, page, JSON-LD) | −15 |
+| Reachable only through WhatsApp or Telegram | −10 |
+| No contact page | −10 |
+| No return or refund policy / says all sales are final | −15 / −15 |
+| No terms and conditions / no privacy policy | −5 / −5 |
+| Asks for payment by gift card, crypto, Western Union, Zelle, ... | −30 |
+
+These selectors were written from the shops' current page markup but could
+not be checked against the live sites from the build environment; if a shop
+changes its layout, the module finds nothing and is left out rather than
+guessing.
 
 ## Fake Review Detector
 
@@ -348,7 +396,8 @@ src/shared/config.js            weights, phishing gate, backend URL
 src/shared/score.js             Trust Score formula
 src/modules/phishing.js         Heuristic 1: Phishing & URL Guard (all pages, 11 big shops)
 src/modules/scamAds.js          Heuristic 2: Scam Ad Detector (AdScore)
-src/modules/sellerTrust.js      Heuristic 3: Seller Trust Signals (SellerScore)
+src/modules/sellerTrust.js      Heuristic 3: Seller Trust Signals on Amazon (SellerScore)
+src/modules/shopSeller.js       Heuristic 3b: Seller Trust Signals on eBay, Etsy, AliExpress and other shops
 src/modules/productPage.js      product page detection on any shop (structured data)
 src/modules/reviews.js          Fake Review Detector (ReviewScore, calls the backend)
 src/content/banner.js           red warning bar for lookalike domains
