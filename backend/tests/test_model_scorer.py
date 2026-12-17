@@ -96,3 +96,30 @@ def test_shipped_model_separates_reviews():
     genuine = [s.fake_probability for s in scorer.score(GENUINE)]
     fake = [s.fake_probability for s in scorer.score(FAKE)]
     assert max(genuine) < 0.5 < min(fake)
+
+
+def test_only_english_reviews_go_to_the_model():
+    from app.scorers.model import NOT_ENGLISH_REASON, is_english
+
+    assert is_english("The shoes fit well but the sole wore out after two months.")
+    assert is_english("Great!")
+    assert not is_english("Très bon produit, livré rapidement. La qualité est correcte pour le prix.")
+    assert not is_english("Sehr gutes Produkt, schnelle Lieferung, aber die Anleitung ist schlecht.")
+    assert not is_english("منتج رائع وجودة ممتازة")
+
+    class Counting:
+        classes_ = [0, 1]
+        seen = []
+
+        def predict_proba(self, reviews):
+            self.seen.extend(reviews)
+            return [[0.1, 0.9] for _ in reviews]
+
+    model = Counting()
+    english = "The handle broke after a week and the seller did not answer my emails."
+    french = "Produit reçu cassé, le vendeur ne répond pas à mes messages. Je déconseille ce vendeur."
+    out_en, out_fr = ModelScorer(model).score([english, french])
+    assert model.seen == [english]
+    assert out_en.fake_probability >= 0.9
+    assert out_fr.reasons[-1] == NOT_ENGLISH_REASON
+    assert out_fr.fake_probability < 0.5

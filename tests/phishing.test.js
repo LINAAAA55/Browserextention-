@@ -89,3 +89,43 @@ test("normal Trust Score without lookalike keeps the 30 cap rule", () => {
   assert.strictEqual(computeTrustScore({ phishing: 20, review: 100 }).score, 30);
   assert.strictEqual(computeTrustScore({ phishing: 100, review: 80 }).gated, false);
 });
+
+test("other big shops: official domains and lookalikes", () => {
+  for (const [host, shop] of Object.entries({
+    "www.ebay.co.uk": "eBay", "www.walmart.com": "Walmart", "fr.aliexpress.com": "AliExpress",
+    "www.etsy.com": "Etsy", "www.temu.com": "Temu", "www.zalando.de": "Zalando", "www.jumia.com.tn": "Jumia"
+  })) {
+    assert.strictEqual(phishing.officialShopOf(host), shop, host);
+    assert.strictEqual(phishing.detectLookalike(host), null, host);
+  }
+  const cases = {
+    "ebay-account-verify.com": ["eBay", "brand-in-domain"],
+    "3bay.co": ["eBay", "homoglyph"],
+    "walmrat.com": ["Walmart", "typo"],
+    "wa1mart-deals.shop": ["Walmart", "homoglyph"],
+    "aliexprss.com": ["AliExpress", "typo"],
+    "aliexpress-sale.top": ["AliExpress", "brand-in-domain"],
+    "etsy-outlet.store": ["Etsy", "brand-in-domain"],
+    "temu-gift.xyz": ["Temu", "brand-in-domain"],
+    "zalnado.com": ["Zalando", "typo"],
+    "jumia-promo.online": ["Jumia", "brand-in-domain"]
+  };
+  for (const [host, [brand, kind]] of Object.entries(cases)) {
+    const r = phishing.detectLookalike(host);
+    assert.ok(r, `${host} should be a lookalike`);
+    assert.deepStrictEqual([r.brand, r.kind], [brand, kind], host);
+  }
+});
+
+test("short shop names only match as a whole word", () => {
+  for (const h of ["betsy.com", "temuco.cl", "sheinfeld.org", "debay.fr", "patsy-shop.com", "walmer.co.uk"]) {
+    assert.strictEqual(phishing.detectLookalike(h), null, h);
+  }
+});
+
+test("a fake shop domain is named in the signal", () => {
+  const r = phishing.analyze(loc("https://ebay-account-verify.com/login"), null);
+  assert.strictEqual(r.score, 0);
+  assert.ok(r.signals.some((s) => s.text.includes("not an official eBay domain")));
+  assert.strictEqual(phishing.analyze(loc("https://www.walmart.com/ip/123"), null).shop, "Walmart");
+});

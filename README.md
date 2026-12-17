@@ -1,16 +1,27 @@
 # TrustGuard AI
 
-A Chrome extension (Manifest V3) that gives Amazon product pages an explainable
-**Trust Score (0–100)**, built from four sub-scores:
+A Chrome extension (Manifest V3) that gives product pages of online shops an
+explainable **Trust Score (0–100)**, built from four sub-scores:
 
 ```
 TrustScore = 0.50 × ReviewScore + 0.20 × PhishingScore + 0.15 × AdScore + 0.15 × SellerScore
 ```
 
-If the domain imitates Amazon (e.g. `amaz0n-deals.shop`), the final score is
-capped at **10** and a red warning bar is shown on the page. Otherwise, if the
-Phishing score drops below 40, the final score is capped at 30. On pages that
-are not Amazon product pages, only the Phishing check runs.
+If the domain imitates a big shop (e.g. `amaz0n-deals.shop`,
+`ebay-account-verify.com`), the final score is capped at **10** and a red
+warning bar is shown on the page. Otherwise, if the Phishing score drops below
+40, the final score is capped at 30.
+
+Where each module runs:
+
+| Page | Phishing | Reviews | Ads | Seller |
+|---|---|---|---|---|
+| Amazon product page | ✓ | ✓ | ✓ | ✓ |
+| Product page of any other shop (Shopify, WooCommerce, eBay, Etsy, Walmart, ...) | ✓ | ✓ | – | – |
+| Any other page | ✓ | – | – | – |
+
+The Ad and Seller modules read Amazon's own page layout, so on other shops
+they are left out and the other weights are scaled up.
 
 > Status: the **Phishing & URL Guard**, **Scam Ad Detector** and **Seller
 > Trust Signals** are implemented. The **Fake Review Detector** calls a local
@@ -23,8 +34,12 @@ Runs on every page (`src/modules/phishing.js`):
 
 | Check | Effect |
 |---|---|
-| Official Amazon domain (amazon.com, .co.uk, .de, .co.jp, ... and amzn.to, media-amazon.com, ...) | confirmed as genuine |
-| Lookalike domain: brand name in a non-Amazon domain (`amazon-deals.shop`), homoglyphs (`amaz0n`, `arnazon`, Cyrillic `а` via punycode), one-letter typos (`amazn`, `amzaon`) | score 0, Trust Score capped at 10, in-page warning |
+| Official domain of a big shop: Amazon (amazon.com, .co.uk, .de, ... and amzn.to, media-amazon.com, ...), eBay, Walmart, AliExpress, Etsy, Temu, Shein, Zalando, Cdiscount, Best Buy, Jumia | confirmed as genuine |
+| Lookalike domain: shop name in another domain (`amazon-deals.shop`, `ebay-account-verify.com`), homoglyphs (`amaz0n`, `wa1mart`, Cyrillic `а` via punycode), one-letter typos (`amazn`, `walmrat`) | score 0, Trust Score capped at 10, in-page warning naming the shop |
+
+Short or common shop names (eBay, Etsy, Temu, Shein) are only matched as a
+whole word, so `betsy.com` is not taken for Etsy, and typos are only checked
+for names of 6 letters or more.
 | No HTTPS | −40 |
 | IP address as host, `@` in the URL | −30 each |
 | Punycode (`xn--`) domain | −15 |
@@ -103,15 +118,30 @@ mistaken for the seller's.
 
 ## Fake Review Detector
 
-Runs on Amazon product pages (`src/modules/reviews.js`) and gives the
+Runs on product pages of any shop (`src/modules/reviews.js`) and gives the
 **ReviewScore** (0–100), worth 50% of the Trust Score:
 
 ```
 ReviewScore = 100 × (1 − mean fake probability of the reviews on the page)
 ```
 
-The extension reads the review texts shown on the page (up to 50, each cut to
-2,000 characters), and the service worker sends them to the backend at
+A page counts as a product page when it is an Amazon `/dp/` page, or when the
+shop describes a product in its structured data: JSON-LD `@type: Product`,
+schema.org microdata, or Open Graph product tags (`src/modules/productPage.js`).
+Most shop platforms publish these for search engines.
+
+Review texts are read from, in this order:
+
+1. Amazon's review markup (`data-hook="review-body"`, ...)
+2. the shop's structured data: JSON-LD `Review` items and microdata `reviewBody`
+3. common review widgets: Judge.me, Yotpo, Stamped, Okendo, Loox, Shopify
+   Product Reviews, Reviews.io, WooCommerce, Bazaarvoice, PowerReviews, eBay, Etsy
+4. only if fewer than 3 were found: elements whose class name marks them as a
+   review's text (`review-body`, `ReviewText`, ...), keeping the innermost one,
+   at least 4 words, and never a write-a-review form
+
+The extension reads up to 50 reviews, each cut to 2,000 characters, and the
+service worker sends them to the backend at
 `http://localhost:8000/predict/reviews`. **Only the texts are sent**: no URL,
 product id, reviewer name, rating or anything about the user. The backend
 rejects any other field.
@@ -233,6 +263,12 @@ weight in log-odds (rules probability = sigmoid(−2.2 + sum of the weights)):
 | Mentions downsides as well as upsides | −0.5 |
 | Long review with concrete details (numbers) | −0.4 |
 
+**Other languages:** the model only learned English, so reviews in another
+language (checked by script and by the share of English function words) get
+the rules alone, with the reason "Not in English: checked with the rule
+signals only". The check lets through 99.6% of the English training reviews.
+The rules include some French, German and Spanish hype words.
+
 The reasons shown for each review are the rules that fired, plus "Reads like
 computer-generated text" with the words that pushed the model most when the
 model alone rates it 50% or more.
@@ -293,8 +329,9 @@ python -m pytest
 5. Pin TrustGuard AI from the puzzle-piece menu.
 6. Start the review backend (see *Review backend → Run it*). Without it the
    extension still works, but the Review score is left out.
-7. Open any Amazon product page (a URL with `/dp/XXXXXXXXXX`), wait for it to load,
-   then click the TrustGuard icon. The toolbar badge also shows the score.
+7. Open a product page on Amazon (a URL with `/dp/XXXXXXXXXX`) or on any other
+   shop, wait for it to load, then click the TrustGuard icon. The toolbar badge
+   also shows the score.
 
 After editing any file, click the **reload** arrow on the extension card in
 `chrome://extensions`, then reload the web page.
@@ -309,9 +346,10 @@ extension card. Popup: right-click the popup → *Inspect*.
 manifest.json                   MV3 manifest
 src/shared/config.js            weights, phishing gate, backend URL
 src/shared/score.js             Trust Score formula
-src/modules/phishing.js         Heuristic 1: Phishing & URL Guard (all pages)
+src/modules/phishing.js         Heuristic 1: Phishing & URL Guard (all pages, 11 big shops)
 src/modules/scamAds.js          Heuristic 2: Scam Ad Detector (AdScore)
 src/modules/sellerTrust.js      Heuristic 3: Seller Trust Signals (SellerScore)
+src/modules/productPage.js      product page detection on any shop (structured data)
 src/modules/reviews.js          Fake Review Detector (ReviewScore, calls the backend)
 src/content/banner.js           red warning bar for lookalike domains
 src/content/content.js          runs the modules, computes the score

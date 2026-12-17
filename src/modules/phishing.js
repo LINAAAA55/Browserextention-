@@ -1,9 +1,10 @@
 // Heuristic Module 1: Phishing & URL Guard.
 // Runs on EVERY page (not only Amazon).
 //
-//  1. Domain check: is this an official Amazon domain, or a lookalike that
-//     imitates one (brand name in the domain, digit/Unicode homoglyphs,
-//     one-letter typos)? A lookalike caps the final Trust Score (see score.js).
+//  1. Domain check: is this an official domain of a big shop (Amazon, eBay,
+//     Walmart, AliExpress, Etsy, ...), or a lookalike that imitates one (shop
+//     name in the domain, digit/Unicode homoglyphs, one-letter typos)? A
+//     lookalike caps the final Trust Score (see score.js).
 //  2. URL checks: HTTPS, IP address as host, "@" in the URL, punycode,
 //     too many subdomains or hyphens, URL length, risky TLDs.
 //  3. Redirect checks: HTTP redirects, meta refresh to another site,
@@ -37,10 +38,51 @@ self.TrustGuard = self.TrustGuard || {};
 
   const OFFICIAL_DOMAINS = new Set([...AMAZON_STORES, ...AMAZON_OTHER]);
 
-  // Brand names a lookalike tries to imitate. "contains" brands are flagged
-  // when they appear anywhere in a label; "exact" brands only as a whole token.
-  const BRANDS_CONTAINS = ["amazon"];
-  const BRANDS_EXACT = ["amzn"];
+  // Big online shops that fake sites imitate. For each: its official
+  // registrable domains, the names flagged anywhere in a domain label
+  // ("contains"), and the short or common names flagged only as a whole word
+  // ("exact", so "betsy.com" is not taken for Etsy). One-letter typos are only
+  // checked for "contains" names of 6 letters or more, where they cannot
+  // happen by chance.
+  const SHOP_BRANDS = [
+    { name: "Amazon", domains: [...OFFICIAL_DOMAINS], contains: ["amazon"], exact: ["amzn"] },
+    {
+      name: "eBay",
+      domains: ["ebay.com", "ebay.co.uk", "ebay.de", "ebay.fr", "ebay.it", "ebay.es", "ebay.ca", "ebay.com.au",
+        "ebay.at", "ebay.ch", "ebay.be", "ebay.nl", "ebay.ie", "ebay.pl", "ebay.us", "ebayimg.com", "ebaystatic.com", "ebay.to"],
+      contains: [], exact: ["ebay"]
+    },
+    { name: "Walmart", domains: ["walmart.com", "walmart.ca", "walmart.com.mx", "walmartimages.com"], contains: ["walmart"], exact: [] },
+    {
+      name: "AliExpress",
+      domains: ["aliexpress.com", "aliexpress.us", "aliexpress.ru", "alicdn.com", "alibaba.com", "a.aliexpress.com"],
+      contains: ["aliexpress"], exact: []
+    },
+    { name: "Etsy", domains: ["etsy.com", "etsy.me", "etsystatic.com"], contains: [], exact: ["etsy"] },
+    { name: "Temu", domains: ["temu.com", "kwcdn.com"], contains: [], exact: ["temu"] },
+    {
+      name: "Shein",
+      domains: ["shein.com", "shein.co.uk", "shein.fr", "shein.de", "shein.es", "shein.it", "shein.com.mx", "ltwebstatic.com"],
+      contains: [], exact: ["shein"]
+    },
+    {
+      name: "Zalando",
+      domains: ["zalando.com", "zalando.de", "zalando.fr", "zalando.co.uk", "zalando.it", "zalando.es", "zalando.nl",
+        "zalando.be", "zalando.at", "zalando.ch", "zalando.pl", "zalando.se", "zalando.dk", "zalando.fi", "zalando.no",
+        "zalando.ie", "zalando-prive.com", "ztat.net"],
+      contains: ["zalando"], exact: []
+    },
+    { name: "Cdiscount", domains: ["cdiscount.com"], contains: ["cdiscount"], exact: [] },
+    { name: "Best Buy", domains: ["bestbuy.com", "bestbuy.ca"], contains: ["bestbuy"], exact: [] },
+    {
+      name: "Jumia",
+      domains: ["jumia.com", "jumia.com.ng", "jumia.co.ke", "jumia.com.tn", "jumia.ma", "jumia.com.eg", "jumia.ci",
+        "jumia.com.gh", "jumia.sn", "jumia.ug", "jumia.dz", "jumia.is"],
+      contains: ["jumia"], exact: []
+    }
+  ];
+  const BRAND_OF_DOMAIN = new Map();
+  for (const brand of SHOP_BRANDS) for (const d of brand.domains) BRAND_OF_DOMAIN.set(d, brand.name);
 
   // TLDs that are cheap and very common in scam campaigns.
   const RISKY_TLDS = new Set([
@@ -83,6 +125,11 @@ self.TrustGuard = self.TrustGuard || {};
 
   function isOfficialAmazonHost(host) {
     return OFFICIAL_DOMAINS.has(registrableDomain(host));
+  }
+
+  // Name of the shop that owns this host ("eBay"), or null.
+  function officialShopOf(host) {
+    return BRAND_OF_DOMAIN.get(registrableDomain(host)) || null;
   }
 
   function isAmazonStoreHost(host) {
@@ -158,9 +205,10 @@ self.TrustGuard = self.TrustGuard || {};
     return d[a.length][b.length];
   }
 
-  // Decide whether a host imitates Amazon. Returns null or { brand, kind, token }.
+  // Decide whether a host imitates a known shop.
+  // Returns null or { brand: "Amazon", name: "amazon", kind, token }.
   function detectLookalike(host) {
-    if (isOfficialAmazonHost(host) || isIpAddress(host)) return null;
+    if (officialShopOf(host) || isIpAddress(host)) return null;
     const labels = host.toLowerCase().split(".");
     const suffixLength = registrableDomain(host).split(".").length - 1;
     const named = labels.slice(0, labels.length - suffixLength); // drop the TLD part
@@ -173,16 +221,17 @@ self.TrustGuard = self.TrustGuard || {};
         const skel = skeleton(token);
         const disguised = skel !== token;
 
-        for (const brand of BRANDS_CONTAINS) {
-          if (skel.includes(brand)) {
-            return { brand, token, kind: disguised ? "homoglyph" : "brand-in-domain" };
+        for (const shop of SHOP_BRANDS) {
+          const found = (kind, name) => ({ brand: shop.name, name, token, kind });
+          for (const name of shop.contains) {
+            if (skel.includes(name)) return found(disguised ? "homoglyph" : "brand-in-domain", name);
+            if (name.length >= 6 && skel.length >= name.length - 1 && editDistance(skel, name) === 1) {
+              return found("typo", name);
+            }
           }
-          if (skel.length >= brand.length - 1 && editDistance(skel, brand) === 1) {
-            return { brand, token, kind: "typo" };
+          for (const name of shop.exact) {
+            if (skel === name) return found(disguised ? "homoglyph" : "brand-in-domain", name);
           }
-        }
-        for (const brand of BRANDS_EXACT) {
-          if (skel === brand) return { brand, token, kind: disguised ? "homoglyph" : "brand-in-domain" };
         }
       }
     }
@@ -246,7 +295,7 @@ self.TrustGuard = self.TrustGuard || {};
       for (const [key, value] of params) {
         if (!/^https?:\/\//i.test(value)) continue;
         const target = new URL(value);
-        if (siteOf(target.hostname) !== here && !isOfficialAmazonHost(target.hostname)) {
+        if (siteOf(target.hostname) !== here && !officialShopOf(target.hostname)) {
           out.penalty(15, `URL parameter "${key}" points to another site (${target.hostname})`);
           break;
         }
@@ -377,6 +426,8 @@ self.TrustGuard = self.TrustGuard || {};
     registrableDomain,
     isOfficialAmazonHost,
     isAmazonStoreHost,
+    officialShopOf,
+    SHOP_BRANDS,
     detectLookalike,
     skeleton,
     editDistance,
@@ -392,16 +443,17 @@ self.TrustGuard = self.TrustGuard || {};
       };
 
       const host = location.hostname.toLowerCase();
-      const official = isOfficialAmazonHost(host);
+      const shop = officialShopOf(host);
+      const official = Boolean(shop);
       const lookalike = detectLookalike(host);
 
       if (official) {
-        out.good(`${registrableDomain(host)} is an official Amazon domain`);
+        out.good(`${registrableDomain(host)} is an official ${shop} domain`);
       } else if (lookalike) {
         const how = {
-          homoglyph: `disguises "${lookalike.brand}" with lookalike characters ("${lookalike.token}")`,
-          typo: `is a misspelling of "${lookalike.brand}" ("${lookalike.token}")`,
-          "brand-in-domain": `uses the name "${lookalike.brand}" but is not an Amazon domain`
+          homoglyph: `disguises "${lookalike.name}" with lookalike characters ("${lookalike.token}")`,
+          typo: `is a misspelling of "${lookalike.name}" ("${lookalike.token}")`,
+          "brand-in-domain": `uses the name "${lookalike.name}" but is not an official ${lookalike.brand} domain`
         }[lookalike.kind];
         out.penalty(100, `Lookalike domain: ${host} ${how}`);
       }
@@ -417,6 +469,7 @@ self.TrustGuard = self.TrustGuard || {};
         signals,
         status: "ok",
         official,
+        shop,
         lookalike: Boolean(lookalike),
         lookalikeDetail: lookalike,
         offAmazon

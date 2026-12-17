@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "TrustGuard AI",
   "version": "0.1.0",
-  "description": "Explainable Trust Score (0-100) for Amazon product pages: fake reviews, phishing, scam ads and seller trust.",
+  "description": "Explainable Trust Score (0-100) for online shops: fake reviews, phishing, scam ads and seller trust.",
   "permissions": ["storage"],
   "host_permissions": ["http://localhost:8000/*", "http://127.0.0.1:8000/*"],
   "background": {
@@ -15,6 +15,7 @@
         "src/shared/config.js",
         "src/shared/score.js",
         "src/modules/phishing.js",
+        "src/modules/productPage.js",
         "src/modules/scamAds.js",
         "src/modules/sellerTrust.js",
         "src/modules/reviews.js",

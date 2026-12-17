@@ -1,4 +1,4 @@
-// ML Module: Fake Review Detector (Amazon product pages only).
+// ML Module: Fake Review Detector (product pages of any shop).
 // Collects the review texts shown on the page and sends them to the FastAPI
 // backend (through the service worker, because content scripts cannot call
 // localhost directly). Only the texts are sent: no URL, product id, reviewer
@@ -15,14 +15,38 @@
 self.TrustGuard = self.TrustGuard || {};
 
 (function () {
-  // Review bodies, newest layout first. Product page "Top reviews", the
-  // international reviews block, and the full reviews page.
-  const REVIEW_SELECTORS = [
+  // Review bodies, most precise source first:
+  //  1. Amazon's own markup
+  //  2. structured data the shop publishes (JSON-LD and microdata, read in jsonLdReviews below)
+  //  3. the review widgets most shops use (Shopify apps, WooCommerce, Bazaarvoice, ...)
+  //  4. as a last resort, any element whose class names it as a review's text
+  const AMAZON_SELECTORS = [
     '[data-hook="review-body"]',
     '[data-hook="review-collapsed"]',
     '[data-hook="cmps-review-body"]',
     ".review-text-content"
   ];
+  const MICRODATA_SELECTORS = ['[itemprop="reviewBody"]', '[itemprop="review"] [itemprop="description"]'];
+  const WIDGET_SELECTORS = [
+    ".jdgm-rev__body", // Judge.me
+    ".yotpo-review-content .content-review", ".yotpo-read-more-text", // Yotpo
+    ".stamped-review-content-body", // Stamped
+    ".oke-reviewContent-body", // Okendo
+    ".spr-review-content-body", // Shopify Product Reviews
+    ".loox-review-content", // Loox
+    ".R-ReviewsList .R-TextBody", // Reviews.io
+    "#reviews .commentlist .description", // WooCommerce
+    ".bv-content-summary-body-text", // Bazaarvoice (many large retailers)
+    ".pr-rd-description-text", // PowerReviews
+    ".ebay-review-section .review-item-content", // eBay
+    'p[id^="review-preview-toggle"]' // Etsy
+  ];
+  const FALLBACK_SELECTOR = [
+    '[class*="review" i][class*="body" i]',
+    '[class*="review" i][class*="text" i]',
+    '[class*="review" i][class*="content" i]',
+    '[class*="review" i][class*="comment" i]'
+  ].join(", ");
 
   // Amazon text that sits inside the review body but is not written by the reviewer.
   const NOISE = [
@@ -41,25 +65,64 @@ self.TrustGuard = self.TrustGuard || {};
     return t.replace(/\s+/g, " ").trim();
   }
 
-  function extractReviews(doc) {
-    const { MAX_REVIEWS, MAX_REVIEW_CHARS } = TrustGuard.config;
-    const elements = [];
-    for (const sel of REVIEW_SELECTORS) {
-      for (const el of doc.querySelectorAll(sel)) {
-        // Skip an element nested in (or containing) one already taken, so a review is read once.
-        if (!elements.some((e) => e === el || e.contains(el) || (el.contains && el.contains(e)))) elements.push(el);
-      }
+  // Review texts from JSON-LD: Product.review[] and stand-alone Review items.
+  function jsonLdReviews(doc) {
+    const pp = TrustGuard.productPage;
+    if (!pp) return [];
+    return pp.jsonLdItems(doc)
+      .filter((item) => pp.typesOf(item).includes("Review"))
+      .map((item) => item.reviewBody || item.description || "")
+      .filter((t) => typeof t === "string");
+  }
+
+  function elementsFor(doc, selectors) {
+    const out = [];
+    for (const sel of selectors) {
+      try { doc.querySelectorAll(sel).forEach((el) => out.push(el)); } catch (_) { /* selector unsupported */ }
     }
+    return out;
+  }
+
+  // Fallback elements: keep the innermost match (the text, not the whole review
+  // card with its author and date), and skip write-a-review forms.
+  function fallbackElements(doc) {
+    const all = elementsFor(doc, [FALLBACK_SELECTOR]);
+    return all.filter((el) =>
+      !all.some((other) => other !== el && el.contains && el.contains(other)) &&
+      !(el.closest && el.closest("form, [contenteditable], textarea"))
+    );
+  }
+
+  function extractReviews(doc) {
+    const { MAX_REVIEWS, MAX_REVIEW_CHARS, MIN_REVIEWS } = TrustGuard.config;
     const seen = new Set();
     const texts = [];
-    for (const el of elements) {
-      const text = cleanText(el.innerText ?? el.textContent).slice(0, MAX_REVIEW_CHARS);
-      if (text && !seen.has(text)) {
+    const add = (raw) => {
+      const text = cleanText(raw).slice(0, MAX_REVIEW_CHARS);
+      if (text && !seen.has(text) && texts.length < MAX_REVIEWS) {
         seen.add(text);
         texts.push(text);
       }
-      if (texts.length >= MAX_REVIEWS) break;
-    }
+    };
+    const addElements = (elements, minWords = 1) => {
+      const taken = [];
+      for (const el of elements) {
+        // Skip an element nested in (or containing) one already taken, so a review is read once.
+        if (taken.some((e) => e === el || e.contains(el) || (el.contains && el.contains(e)))) continue;
+        const text = el.innerText ?? el.textContent;
+        if (cleanText(text).split(" ").length < minWords) continue;
+        taken.push(el);
+        add(text);
+      }
+    };
+
+    addElements(elementsFor(doc, AMAZON_SELECTORS));
+    jsonLdReviews(doc).forEach(add);
+    addElements(elementsFor(doc, MICRODATA_SELECTORS));
+    addElements(elementsFor(doc, WIDGET_SELECTORS));
+    // Generic class names also match headings, counters and summaries, so this
+    // is only tried when nothing better was found, and only for real sentences.
+    if (texts.length < MIN_REVIEWS) addElements(fallbackElements(doc), 4);
     return texts;
   }
 
@@ -118,5 +181,5 @@ self.TrustGuard = self.TrustGuard || {};
     return { score: data.review_score, signals, status: "ok", reviewCount: n };
   }
 
-  TrustGuard.reviews = { name: "Fake Review Detector", REVIEW_SELECTORS, cleanText, extractReviews, analyze };
+  TrustGuard.reviews = { name: "Fake Review Detector", AMAZON_SELECTORS, WIDGET_SELECTORS, cleanText, extractReviews, analyze };
 })();

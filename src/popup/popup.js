@@ -25,17 +25,19 @@ function render(report) {
     return;
   }
 
-  document.getElementById("page-kind").textContent = report.isAmazonProductPage
-    ? "Amazon product page"
-    : report.lookalike
-      ? "Fake Amazon site"
-      : "Phishing check only";
+  document.getElementById("page-kind").textContent = report.lookalike
+    ? `Fake ${report.lookalikeBrand || "shop"} site`
+    : report.isAmazonProductPage
+      ? "Amazon product page"
+      : report.isProductPage
+        ? `Product page · ${report.shop || "shop"}`
+        : "Phishing check only";
   scoreEl.textContent = report.trustScore ?? "--";
   scoreEl.className = "score " + scoreClass(report.trustScore);
   const gate = document.getElementById("gate-warning");
   gate.hidden = !report.gated;
   gate.textContent = report.gateReason === "lookalike"
-    ? "Capped at 10: this domain imitates Amazon"
+    ? `Capped at 10: this domain imitates ${report.lookalikeBrand || "a known shop"}`
     : "Capped at 30: this site looks like phishing";
   document.getElementById("latency").textContent = `Analysed in ${report.latencyMs} ms`;
 
@@ -53,12 +55,17 @@ function render(report) {
     row.append(name, value);
     li.append(row);
 
-    if (result && result.signals && result.signals.length) {
+    const signals = result
+      ? result.signals
+      : report.isProductPage && !report.isAmazonProductPage && (key === "ad" || key === "seller")
+        ? [{ level: "info", text: "Checked on Amazon only for now" }]
+        : [];
+    if (signals && signals.length) {
       const ul = document.createElement("ul");
       ul.className = "signals";
       // Problems first, so the popup shows why a score dropped before anything else.
       const order = { bad: 0, info: 1, good: 2 };
-      const sorted = [...result.signals].sort((a, b) => (order[a.level] ?? 1) - (order[b.level] ?? 1));
+      const sorted = [...signals].sort((a, b) => (order[a.level] ?? 1) - (order[b.level] ?? 1));
       for (const s of sorted) {
         const item = document.createElement("li");
         item.className = s.level;
