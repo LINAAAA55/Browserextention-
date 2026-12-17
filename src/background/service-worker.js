@@ -1,11 +1,10 @@
 // Background service worker:
 //  - stores the latest report per tab (chrome.storage.session) for the popup
 //  - shows the Trust Score on the toolbar badge
-//  - forwards review texts to the FastAPI backend (stub until the model exists)
+//  - forwards review texts to the FastAPI backend (content scripts cannot call localhost)
 
-const BACKEND_URL = "http://localhost:8000";
-const REVIEW_ENDPOINT = "/predict/reviews";
-const BACKEND_TIMEOUT_MS = 400;
+importScripts("/src/shared/config.js");
+const { BACKEND_URL, REVIEW_ENDPOINT, BACKEND_TIMEOUT_MS } = self.TrustGuard.config;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "TRUST_REPORT" && sender.tab) {
@@ -29,8 +28,12 @@ async function saveReport(tabId, report) {
   await chrome.action.setBadgeBackgroundColor({ tabId, color });
 }
 
-// Stub call to the future FastAPI backend.
+// Sends only the review texts. Any failure (backend not started, timeout,
+// error) returns ok: false, and the Review module is then left out.
 async function predictReviews(reviews) {
+  if (!Array.isArray(reviews) || !reviews.every((r) => typeof r === "string")) {
+    return { ok: false, error: "bad request" };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), BACKEND_TIMEOUT_MS);
   try {
