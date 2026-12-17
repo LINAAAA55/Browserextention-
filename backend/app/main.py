@@ -27,6 +27,7 @@ app.add_middleware(
 )
 
 scorer = load_scorer(config.MODEL_PATH)
+scorer.score(["warm-up"])  # the first call is slower; pay it at startup, not on a user's page
 
 
 def review_score(probabilities):

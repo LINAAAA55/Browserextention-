@@ -14,8 +14,8 @@ are not Amazon product pages, only the Phishing check runs.
 
 > Status: the **Phishing & URL Guard**, **Scam Ad Detector** and **Seller
 > Trust Signals** are implemented. The **Fake Review Detector** calls a local
-> FastAPI backend that scores reviews with a rule-based stand-in for now; the
-> trained TF-IDF model plugs into the same backend later.
+> FastAPI backend that scores reviews with a TF-IDF + Logistic Regression model
+> combined with rule-based signals.
 
 ## Phishing & URL Guard
 
@@ -133,7 +133,7 @@ A small FastAPI service in `backend/`. Each review gets a fake probability
 
 ### Run it
 
-Needs Python 3.9 or later.
+Needs Python 3.12 or later (for scikit-learn 1.10, which the saved model was trained with).
 
 ```
 cd backend
@@ -157,38 +157,67 @@ and try the endpoint at http://localhost:8000/docs.
 
 ```json
 {
-  "review_score": 66,
+  "review_score": 46,
   "status": "ok",
   "review_count": 3,
   "min_reviews": 3,
-  "suspicious_count": 1,
-  "fake_probabilities": [0.786, 0.047, 0.198],
+  "suspicious_count": 2,
+  "fake_probabilities": [0.792, 0.27, 0.567],
   "reviews": [
-    { "index": 0, "fake_probability": 0.786, "suspicious": true,
+    { "index": 0, "fake_probability": 0.792, "suspicious": true,
       "reasons": ["Very short and generic praise", "Packed with hype words (3)", "Many exclamation marks"] },
-    { "index": 1, "fake_probability": 0.047, "suspicious": false,
+    { "index": 1, "fake_probability": 0.27, "suspicious": false,
       "reasons": ["Describes use over time"] },
-    { "index": 2, "fake_probability": 0.198, "suspicious": false,
+    { "index": 2, "fake_probability": 0.567, "suspicious": true,
       "reasons": ["Too short to say anything about the product"] }
   ],
-  "scorer": "heuristic-v1",
-  "latency_ms": 0.4
+  "scorer": "model:review_model",
+  "latency_ms": 3.3
 }
 ```
 
 With fewer than 3 non-blank reviews, `status` is `too_few_reviews` and
 `review_score` is `null` (each review is still scored). A review counts as
 suspicious from a probability of 0.5. At most 100 reviews per call (more gives
-HTTP 422); longer texts than 5,000 characters are cut. Review texts are never
+HTTP 422); longer texts than 2,000 characters are cut. Review texts are never
 logged or stored.
 
-### Current scorer (heuristic-v1)
+### How reviews are scored
 
-A rule-based stand-in with the same shape as a logistic regression: each
-signal found adds a weight to a log-odds value, and the sigmoid of the sum is
-the fake probability (0.10 when nothing is found).
+A review counts as fake if it looks computer-generated (the trained model)
+**or** shows the signs of a human-written fake: paid, copied or spam (the
+rules). The two probabilities are combined as a noisy-OR:
 
-| Signal | Weight |
+```
+fake probability = 1 − (1 − model probability) × (1 − rules probability)
+```
+
+**The model** (`backend/models/review_model.joblib`) is TF-IDF (word 1–2 grams
+and character 3–5 grams) + Logistic Regression, trained on the
+[Fake Reviews Dataset](https://osf.io/tyue9/) (Salminen et al., 2022, CC BY 4.0):
+40,432 Amazon reviews, half written by people (OR) and half computer-generated
+(CG). On a held-out 20% (8,087 reviews):
+
+| Model | Accuracy | Precision (fake) | Recall (fake) | F1 (fake) | ROC AUC | Brier |
+|---|---|---|---|---|---|---|
+| **TF-IDF + Logistic Regression** (used) | 94.7% | 95.3% | 94.0% | 94.7% | 0.988 | 0.041 |
+| TF-IDF + LinearSVC | 95.1% | 95.7% | 94.5% | 95.1% | 0.990 | 0.084 |
+
+LinearSVC is half a point more accurate, but it gives no real probabilities,
+and the ReviewScore averages probabilities, so the model with the lowest Brier
+score (most accurate probabilities) is kept. Full results are in
+`backend/models/review_model.json`.
+
+**The rules** are needed because the dataset only separates computer-generated
+text from text written by people. A low model probability means "written by a
+person", not "honest": on its own the model rates "AMAZING!!! BEST LAMP EVER!!!
+Buy it now!" as 99% human. With the rules it is 86% fake. Combining them costs
+0.7 points of accuracy on the dataset's test split (94.7% → 94.0%).
+
+The rules start from a probability of 0.10, and each signal found adds its
+weight in log-odds (rules probability = sigmoid(−2.2 + sum of the weights)):
+
+| Signal | Weight (log-odds) |
 |---|---|
 | Says the product was free or discounted in exchange for the review | +3.0 |
 | Nearly the same text as another review on the page | +2.5 |
@@ -204,28 +233,38 @@ the fake probability (0.10 when nothing is found).
 | Mentions downsides as well as upsides | −0.5 |
 | Long review with concrete details (numbers) | −0.4 |
 
-### Plugging in the trained model
+The reasons shown for each review are the rules that fired, plus "Reads like
+computer-generated text" with the words that pushed the model most when the
+model alone rates it 50% or more.
 
-Train a scikit-learn `Pipeline` (for example `TfidfVectorizer` +
-`LogisticRegression` or `LinearSVC`), save it with
-`joblib.dump(pipeline, "model.joblib")`, install `scikit-learn` and `joblib`,
-and start the backend with the path to it:
+If the model file is missing or cannot be loaded (for example with another
+scikit-learn version), the backend logs it and uses the rules alone
+(`scorer` is then `heuristic-v1`). Check which one
+is running at http://localhost:8000/health.
+
+### Retraining the model
+
+Download `fake reviews dataset.csv` from https://osf.io/tyue9/ (the dataset is
+not stored in this repository), then:
 
 ```
-TRUSTGUARD_MODEL_PATH=model.joblib uvicorn app.main:app --port 8000          # macOS / Linux
+cd backend
+python training/train.py "path/to/fake reviews dataset.csv"
 ```
 
-On Windows (PowerShell): `$env:TRUSTGUARD_MODEL_PATH = "model.joblib"`, then
-`uvicorn app.main:app --port 8000`.
+It trains both pipelines on the same 80/20 split (about a minute), prints
+their reports, and overwrites `models/review_model.joblib` and
+`models/review_model.json`. Restart the backend to use the new model.
 
-Nothing else changes. The fake class may be labelled `1`, `"fake"` or `"CG"`
-(as in the public Amazon fake review dataset); `LinearSVC` scores are turned
-into probabilities with a sigmoid. Each review then lists the words that pushed
-the model toward "fake", next to the rule-based reasons. If the file is missing
-or cannot be loaded, the backend logs it and uses the heuristic scorer.
+To use another file, set `TRUSTGUARD_MODEL_PATH` (macOS / Linux:
+`TRUSTGUARD_MODEL_PATH=other.joblib uvicorn app.main:app --port 8000`;
+PowerShell: `$env:TRUSTGUARD_MODEL_PATH = "other.joblib"` first). Set it to
+`none` to use the rules alone. Any scikit-learn pipeline works: the fake class
+may be labelled `1`, `"fake"` or `"CG"`, and LinearSVC scores are turned into
+probabilities with a sigmoid.
 
 Other settings (environment variables): `TRUSTGUARD_MIN_REVIEWS` (3),
-`TRUSTGUARD_MAX_REVIEWS` (100), `TRUSTGUARD_MAX_REVIEW_CHARS` (5000).
+`TRUSTGUARD_MAX_REVIEWS` (100), `TRUSTGUARD_MAX_REVIEW_CHARS` (2000).
 
 ## Tests
 
@@ -235,7 +274,8 @@ Extension (Node 18 or later, no packages to install):
 node --test tests/*.test.js
 ```
 
-Backend (includes a check that 100 reviews are scored in under 500 ms):
+Backend (includes checks that the largest request allowed, 100 reviews of
+2,000 characters, is scored in under 500 ms):
 
 ```
 cd backend
@@ -279,7 +319,9 @@ src/background/service-worker.js stores reports, badge, backend calls
 src/popup/                      popup UI
 tests/                          unit tests (node --test)
 backend/app/main.py             FastAPI app: /predict/reviews, /health
-backend/app/scorers/            heuristic scorer, trained-model scorer
+backend/app/scorers/            rule-based scorer, trained-model scorer
+backend/models/                 trained model (joblib) and its test results
+backend/training/train.py       trains and compares the two pipelines
 backend/tests/                  backend tests (pytest)
 ```
 

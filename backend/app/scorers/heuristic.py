@@ -1,4 +1,4 @@
-"""Rule-based stand-in for the fake review classifier.
+"""Rule-based review scorer (used alone when no trained model is loaded).
 
 Each review gets a set of features (generic praise, hype words, incentive
 disclosures, near-duplicates of other reviews, ...). Each feature found adds a
@@ -104,9 +104,22 @@ class HeuristicScorer(ReviewScorer):
     DUPLICATE_SIMILARITY = 0.6
 
     def score(self, reviews: List[str]) -> List[ScoredReview]:
+        return [
+            ScoredReview(fake_probability=round(sigmoid(BIAS + adjustment), 3), reasons=reasons or ["No warning signs found"])
+            for adjustment, reasons in self.rules(reviews)
+        ]
+
+    def rules(self, reviews: List[str]) -> List[Tuple[float, List[str]]]:
+        """For each review: the sum of the weights of the rules that fired (log-odds), and their reasons."""
         tokens = [words_of(r) for r in reviews]
         duplicates = self._find_duplicates(tokens)
-        return [self._score_one(text, toks, duplicates.get(i)) for i, (text, toks) in enumerate(zip(reviews, tokens))]
+        out = []
+        for i, (text, toks) in enumerate(zip(reviews, tokens)):
+            found = self.features(text, toks, duplicates.get(i))
+            # Warning signs first, then the signs of a genuine review.
+            reasons = [r for f, r in found if W[f] > 0] + [r for f, r in found if W[f] < 0]
+            out.append((sum(W[f] for f, _ in found), reasons))
+        return out
 
     def _find_duplicates(self, tokens: List[List[str]]) -> Dict[int, int]:
         """Map each review to the first other review it nearly copies (index into the batch)."""
@@ -166,11 +179,3 @@ class HeuristicScorer(ReviewScorer):
         if n >= 60 and any(ch.isdigit() for ch in text):
             out.append(("details", "Gives concrete details"))
         return out
-
-    def _score_one(self, text: str, toks: List[str], duplicate_of: Optional[int]) -> ScoredReview:
-        found = self.features(text, toks, duplicate_of)
-        logit = BIAS + sum(W[f] for f, _ in found)
-        prob = round(sigmoid(logit), 3)
-        # Warning signs first, then the signs of a genuine review.
-        reasons = [r for f, r in found if W[f] > 0] + [r for f, r in found if W[f] < 0]
-        return ScoredReview(fake_probability=prob, reasons=reasons or ["No warning signs found"])

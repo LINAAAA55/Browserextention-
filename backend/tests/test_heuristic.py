@@ -50,3 +50,19 @@ def test_no_signal_gives_base_probability():
     result = scorer.score(["The colour is slightly darker than in the photos and it fits my desk."])[0]
     assert result.reasons == ["No warning signs found"]
     assert 0.05 < result.fake_probability < 0.15
+
+
+def test_heuristic_endpoint_scores(monkeypatch):
+    """The rule-based scorer alone still separates the samples (used when no model loads)."""
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from tests.test_api import FAKE, GENUINE
+
+    monkeypatch.setattr(main, "scorer", scorer)
+    client = TestClient(main.app)
+    genuine = client.post("/predict/reviews", json={"reviews": GENUINE}).json()
+    fake = client.post("/predict/reviews", json={"reviews": FAKE}).json()
+    assert genuine["scorer"] == "heuristic-v1"
+    assert genuine["review_score"] >= 75 and genuine["suspicious_count"] == 0
+    assert fake["review_score"] <= 40 and fake["suspicious_count"] == 3
