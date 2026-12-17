@@ -32,6 +32,7 @@ def test_model_probabilities_use_the_fake_class(tmp_path):
     scorer = load_scorer(str(path), loader=lambda _: FakePipeline())
     assert isinstance(scorer, ModelScorer)
     assert scorer.name == "model:reviews_lr"
+    scorer.use_rules = False  # model alone
     out = scorer.score(["Wow!", "Works as described."])
     assert [o.fake_probability for o in out] == [0.8, 0.1]
     assert all(o.reasons for o in out)
@@ -56,4 +57,42 @@ def test_real_tfidf_pipelines():
         scorer = ModelScorer(pipeline)
         fake, real = scorer.score(["amazing perfect, best ever", "the strap broke after a week"])
         assert fake.fake_probability > 0.5 > real.fake_probability
-        assert fake.reasons[0].startswith("Words typical of fake reviews")
+        assert fake.reasons[0].startswith("Reads like computer-generated text")
+
+
+def test_model_and_rules_combine_as_noisy_or():
+    class SureItIsHuman:
+        classes_ = [0, 1]
+
+        def predict_proba(self, reviews):
+            return [[0.99, 0.01] for _ in reviews]
+
+    scorer = ModelScorer(SureItIsHuman())
+    spam, detailed = scorer.score([
+        "AMAZING!!! BEST LAMP EVER!!! Buy it now!",
+        "After three months the hinge is loose, but the screen is still fine and it charges in 2 hours, "
+        "which is what I expected for the price and size of this thing, though I wish it were lighter.",
+    ])
+    # Written by a person does not mean honest: the rules still flag the spam.
+    assert spam.fake_probability > 0.8
+    assert detailed.fake_probability < 0.05
+
+
+# The model shipped in models/, trained on the Fake Reviews Dataset.
+
+def test_shipped_model_loads():
+    from app import config
+
+    scorer = load_scorer(config.MODEL_PATH)
+    assert isinstance(scorer, ModelScorer)
+    assert list(scorer.pipeline.classes_) == ["CG", "OR"]
+
+
+def test_shipped_model_separates_reviews():
+    from app import config
+    from tests.test_api import FAKE, GENUINE
+
+    scorer = load_scorer(config.MODEL_PATH)
+    genuine = [s.fake_probability for s in scorer.score(GENUINE)]
+    fake = [s.fake_probability for s in scorer.score(FAKE)]
+    assert max(genuine) < 0.5 < min(fake)

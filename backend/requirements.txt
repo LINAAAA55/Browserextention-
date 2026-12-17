@@ -1,3 +1,8 @@
 fastapi>=0.110
 uvicorn>=0.29
 pydantic>=2.5
+# The saved model in models/ was trained with this version; another version
+# may refuse to load it (the backend then falls back to the heuristic scorer,
+# or retrain with training/train.py).
+scikit-learn==1.10.0
+joblib>=1.3

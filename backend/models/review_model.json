@@ -1,0 +1,29 @@
+{
+  "chosen": "tfidf_logreg",
+  "dataset": "Fake Reviews Dataset (Salminen et al., 2022), https://osf.io/tyue9/",
+  "train_size": 32345,
+  "test_size": 8087,
+  "split": "80/20 stratified, random_state=42",
+  "results": {
+    "tfidf_logreg": {
+      "accuracy": 0.9468,
+      "precision_fake": 0.9533,
+      "recall_fake": 0.9397,
+      "f1_fake": 0.9465,
+      "roc_auc": 0.9884,
+      "brier": 0.0409,
+      "ms_for_50_reviews": 35.2,
+      "train_seconds": 30.6
+    },
+    "tfidf_linearsvc": {
+      "accuracy": 0.9513,
+      "precision_fake": 0.9572,
+      "recall_fake": 0.9449,
+      "f1_fake": 0.951,
+      "roc_auc": 0.99,
+      "brier": 0.0843,
+      "ms_for_50_reviews": 45.3,
+      "train_seconds": 26.9
+    }
+  }
+}

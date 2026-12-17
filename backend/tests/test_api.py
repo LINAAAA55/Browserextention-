@@ -47,7 +47,7 @@ def test_response_shape():
         assert 0 <= item["fake_probability"] <= 1
         assert item["reasons"]
         assert item["suspicious"] == (item["fake_probability"] >= config.SUSPICIOUS_THRESHOLD)
-    assert body["scorer"] == "heuristic-v1"
+    assert body["scorer"] == "model:review_model"
 
 
 def test_genuine_reviews_score_high_and_fake_ones_low():
@@ -91,14 +91,16 @@ def test_only_review_texts_are_accepted():
 
 def test_limits():
     assert post(["Fine."] * (config.MAX_REVIEWS + 1)).status_code == 422
-    long_text = "word " * 5000
+    long_text = "word " * config.MAX_REVIEW_CHARS
     body = post([long_text] * 3).json()
     assert body["status"] == "ok"
 
 
-def test_latency_under_500_ms_for_a_full_page():
-    reviews = (GENUINE + FAKE) * (config.MAX_REVIEWS // 6)
-    post(reviews)  # warm-up
+@pytest.mark.parametrize("reviews", [
+    (GENUINE + FAKE) * (config.MAX_REVIEWS // 6),  # a busy page
+    [("The lid hinge feels flimsy and the cord is short. " * 60)[: config.MAX_REVIEW_CHARS]] * config.MAX_REVIEWS,  # the largest request allowed
+], ids=["typical", "largest"])
+def test_latency_under_500_ms(reviews):
     started = time.perf_counter()
     r = post(reviews)
     elapsed_ms = (time.perf_counter() - started) * 1000
