@@ -55,11 +55,7 @@ function render(report) {
     row.append(name, value);
     li.append(row);
 
-    const signals = result
-      ? result.signals
-      : report.isProductPage && !report.isAmazonProductPage && (key === "ad" || key === "seller")
-        ? [{ level: "info", text: "Checked on Amazon only for now" }]
-        : [];
+    const signals = result ? result.signals : [];
     if (signals && signals.length) {
       const ul = document.createElement("ul");
       ul.className = "signals";

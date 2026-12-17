@@ -18,6 +18,7 @@
         "src/modules/productPage.js",
         "src/modules/scamAds.js",
         "src/modules/sellerTrust.js",
+        "src/modules/shopSeller.js",
         "src/modules/reviews.js",
         "src/content/banner.js",
         "src/content/content.js"

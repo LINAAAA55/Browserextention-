@@ -1,8 +1,8 @@
 // Content script entry point. Runs on every http(s) page:
 //  - every page: Phishing & URL Guard
-//  - product pages of any shop: Fake Review Detector too
-//  - Amazon product pages: also the Scam Ad Detector and Seller Trust Signals,
-//    which read Amazon's own page layout
+//  - product pages of any shop: Fake Review Detector, Scam Ad Detector and
+//    Seller Trust Signals, each reading the shop's layout (Amazon, eBay, Etsy,
+//    AliExpress, or the generic layout of independent shops)
 // The result is sent to the service worker, which stores it per tab for the popup.
 (async function () {
   const TG = self.TrustGuard;
@@ -22,20 +22,31 @@
     );
   }
 
-  if (isAmazon) {
+  if (page.isProduct) {
+    // Layout of the page: a marketplace with its own markup, or a generic shop.
+    const shopName = TG.phishing.officialShopOf(window.location.hostname);
+    const layoutKey = isAmazon ? "amazon" : { eBay: "ebay", Etsy: "etsy", AliExpress: "aliexpress" }[shopName] || "shop";
+    const jsonLd = TG.productPage.jsonLdItems(document);
+
     // Countdown end times seen on earlier visits to this product, so a timer
     // that restarts on reload can be caught.
     const asin = (/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i.exec(window.location.pathname) || [])[1];
-    const timerKey = `adTimers:${(asin || "").toUpperCase()}`;
+    const productKey = isAmazon ? (asin || "").toUpperCase() : window.location.hostname + window.location.pathname;
+    const timerKey = `adTimers:${productKey}`;
     let previousTimers = {};
     try { previousTimers = (await chrome.storage.local.get(timerKey))[timerKey] || {}; } catch (_) { /* storage unavailable */ }
-    modules.ad = TG.scamAds.analyze(document, { previousTimers });
+    modules.ad = TG.scamAds.analyze(document, { previousTimers, layout: TG.scamAds.LAYOUTS[layoutKey], jsonLd });
     const timerState = modules.ad.timerState;
     delete modules.ad.timerState;
-    if (asin && Object.keys(timerState).length > 0) {
+    delete modules.ad.facts;
+    if (productKey && Object.keys(timerState).length > 0) {
       chrome.storage.local.set({ [timerKey]: timerState }).catch(() => {});
     }
-    modules.seller = TG.sellerTrust.analyze(document);
+
+    modules.seller = isAmazon
+      ? TG.sellerTrust.analyze(document)
+      : TG.shopSeller.analyze(document, { platform: shopName, shopName: page.shop, jsonLd });
+    delete modules.seller.facts;
   }
   if (page.isProduct) {
     modules.review = await TG.reviews.analyze(document);
