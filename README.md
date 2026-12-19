@@ -8,8 +8,8 @@ TrustScore = 0.50 × ReviewScore + 0.20 × PhishingScore + 0.15 × AdScore + 0.1
 ```
 
 If the domain imitates a big shop (e.g. `amaz0n-deals.shop`,
-`ebay-account-verify.com`), the final score is capped at **10** and a red
-warning bar is shown on the page. Otherwise, if the Phishing score drops below
+`ebay-account-verify.com`), or a phishing threat feed lists the page, the final
+score is capped at **10** and a red warning bar is shown on the page. Otherwise, if the Phishing score drops below
 40, the final score is capped at 30.
 
 Where each module runs:
@@ -26,7 +26,8 @@ weights are scaled up.
 > Status: the **Phishing & URL Guard**, **Scam Ad Detector** and **Seller
 > Trust Signals** are implemented. The **Fake Review Detector** calls a local
 > FastAPI backend that scores reviews with a TF-IDF + Logistic Regression model
-> combined with rule-based signals.
+> combined with rule-based signals. The same backend checks page addresses
+> against phishing threat feeds and a URL model (Gradient Boosting).
 
 ## Phishing & URL Guard
 
@@ -34,12 +35,11 @@ Runs on every page (`src/modules/phishing.js`):
 
 | Check | Effect |
 |---|---|
-| Official domain of a big shop: Amazon (amazon.com, .co.uk, .de, ... and amzn.to, media-amazon.com, ...), eBay, Walmart, AliExpress, Etsy, Temu, Shein, Zalando, Cdiscount, Best Buy, Jumia | confirmed as genuine |
-| Lookalike domain: shop name in another domain (`amazon-deals.shop`, `ebay-account-verify.com`), homoglyphs (`amaz0n`, `wa1mart`, Cyrillic `а` via punycode), one-letter typos (`amazn`, `walmrat`) | score 0, Trust Score capped at 10, in-page warning naming the shop |
-
-Short or common shop names (eBay, Etsy, Temu, Shein) are only matched as a
-whole word, so `betsy.com` is not taken for Etsy, and typos are only checked
-for names of 6 letters or more.
+| Official domain of a big shop: Amazon (amazon.com, .co.uk, .de, ... and amzn.to, media-amazon.com, ...), eBay, Walmart, AliExpress, Etsy, Temu, Shein, Zalando, Cdiscount, Best Buy, Jumia, PayPal, Carrefour, and the Tunisian shops Mytek, Tunisianet, SpaceNet and MegaPC | confirmed as genuine |
+| Lookalike domain: shop name next to a lure word (`amazon-deals.shop`, `ebay-account-verify.com`, `carrefour-cadeau.com`) or as a whole label (`amazon.verify-account.ru`), homoglyphs (`amaz0n`, `paypa1`, Cyrillic `а` via punycode), typos (`amazn`, `walmrat`, `paypall`) | score 0, Trust Score capped at 10, in-page warning naming the shop |
+| Shop name with no lure word and no disguise (`amazon-trees.org`, `carrefour-des-arts.fr`) | −10, not a lookalike |
+| Page listed by a threat feed (OpenPhish, PhishTank, Google Safe Browsing) | score 0, Trust Score capped at 10, in-page warning naming the feed |
+| URL model: phishing probability ≥ 90% / ≥ 75% | −35 / −15, with the features that stood out |
 | No HTTPS | −40 |
 | IP address as host, `@` in the URL | −30 each |
 | Punycode (`xn--`) domain | −15 |
@@ -47,6 +47,70 @@ for names of 6 letters or more.
 | URL length (without query) > 75 / > 150 characters | −5 / −15 |
 | Query parameter pointing to another site (open redirect), meta refresh to another site | −15 / −20 |
 | HTTP redirects before the page | shown as info |
+
+Short or common shop names (eBay, Etsy, Temu, Shein, SpaceNet, MegaPC) are only
+matched as a whole word, so `betsy.com` is not taken for Etsy. One-letter typos
+are only checked for names of 6 letters or more.
+
+Lure words are the ones fake shops put next to the brand, in English and
+French: login, verify, account, secure, support, refund, gift, deal, promo,
+sale, outlet, shop, delivery, compte, connexion, cadeau, colis, soldes, ...
+(`LURE_WORDS` in `phishing.js`). A brand name without one is most often a site
+about something else (the Amazon rainforest), so it only costs 10 points and
+the URL model and threat feeds decide the rest.
+
+### Threat feeds and URL model
+
+The content script sends the page address (without its `#fragment`) to the
+local backend, `POST /check/url`, as soon as the page is read; the answer is
+awaited at the end, in parallel with the other modules (timeout 600 ms).
+Official shop domains and local network addresses (`localhost`, `192.168.x.x`,
+...) are never sent. Without the backend, the rules above still run and the
+popup says the online check was skipped.
+
+**Threat feeds.** The backend downloads the OpenPhish community feed and
+PhishTank's verified list at start-up and every 6 hours, keeps them on disk
+(`backend/data/feeds/`) and checks addresses locally, so nothing is sent to
+them. Google Safe Browsing is only used if you set an API key
+(`TRUSTGUARD_GSB_KEY`); it is a live lookup, so the addresses of the pages you
+visit are then sent to Google (answers are cached 5 minutes). A page matches
+when its address is listed, or lies under a listed path. A whole site matches
+only when the feed lists the site itself, so one phishing page on
+`sites.google.com` does not flag every Google Sites page.
+
+**URL model.** A Gradient Boosting classifier on 34 features of the address
+alone: lengths, entropy (randomness) of the domain and path, digits, hyphens,
+subdomain levels, TLD (cheap TLDs, country TLDs), IP address, `@`, port,
+punycode, free hosting (`workers.dev`, `web.app`, `github.io`, ...), words like
+login / verify / account, a brand name outside its own domain, file
+extensions, another URL in the query, long random tokens
+(`backend/app/url_features.py`). It gives a probability, and names the
+features that are above what 95% of legitimate addresses have.
+
+| | Gradient Boosting (kept) | Logistic Regression |
+|---|---|---|
+| Accuracy | 92.4% | 83.9% |
+| Precision / Recall | 93.0% / 91.6% | 88.1% / 78.1% |
+| ROC AUC | 0.980 | 0.923 |
+| Brier score (lower is better) | 0.055 | 0.110 |
+| Legitimate URLs at ≥ 90% (false alarms that cost 35 points) | 0.67% | 0.99% |
+| Phishing URLs at ≥ 90% | 75.8% | 56.7% |
+
+Trained on 200,000 addresses (100,000 phishing from the
+[Phishing.Database](https://github.com/mitchellkrogza/Phishing.Database)
+active list, built from PhishTank, OpenPhish and other reports; 100,000
+legitimate from the ISCX-URL-2016 benign list and the
+[malicious URL dataset](https://github.com/faizann24/Using-machine-learning-to-detect-malicious-URLs)
+also published on Kaggle), at most 20 per site. The test split (20%) is made
+**by domain**: no site is on both sides, so the scores are for sites the model
+has never seen. Full report: `backend/models/url_model.json`.
+
+Limits: the model only sees the address, and the legitimate lists are older
+(2014–2017) than the phishing list, so a few popular sites whose normal URLs
+look random (document ids on `docs.google.com`) score high. Those very popular
+domains (`WELL_KNOWN` in `backend/app/url_model.py`) are not scored by the
+model, and the threat feeds still catch phishing pages hosted on them. A
+probability between 50% and 75% is shown but costs no points.
 
 On genuine Amazon store pages it also scans the seller description, Q&A and
 sponsored ads for:
@@ -326,7 +390,53 @@ scikit-learn version), the backend logs it and uses the rules alone
 (`scorer` is then `heuristic-v1`). Check which one
 is running at http://localhost:8000/health.
 
-### Retraining the model
+### API: URL check
+
+`POST /check/url` takes only `{ "url": "https://..." }` (http or https, at
+most 2,048 characters, any other field is refused):
+
+```json
+{
+  "feeds": { "listed": true, "sources": ["OpenPhish"], "checked": ["OpenPhish", "PhishTank"], "errors": [] },
+  "model": { "probability": 0.9999, "reasons": ["hyphens in the domain (3)", "a brand name outside its own domain"], "skipped": null },
+  "latency_ms": 4.1
+}
+```
+
+`model.skipped` says why there is no probability (`"well-known site"`, `"no
+URL model loaded"`). `/health` shows how many URLs each feed holds, when it
+was last updated, and whether Safe Browsing is on. Addresses are never logged
+or stored.
+
+**API keys go in `backend/.env`** (copy `backend/.env.example`; `.env` is
+ignored by git, so keys never reach GitHub), for example
+`TRUSTGUARD_GSB_KEY=your-key`, then restart the backend. Variables set in the
+shell take priority over the file.
+
+Settings (environment variables or `backend/.env`): `TRUSTGUARD_GSB_KEY` (Google Safe Browsing
+API key, off when empty), `TRUSTGUARD_PHISHTANK_KEY` (PhishTank application
+key; without one the public download is used, which is rate limited),
+`TRUSTGUARD_OPENPHISH=0` / `TRUSTGUARD_PHISHTANK=0` (turn a feed off),
+`TRUSTGUARD_FEED_REFRESH_HOURS` (6), `TRUSTGUARD_URL_MODEL_PATH` (`none` turns
+the model off).
+
+### Retraining the URL model
+
+Download the lists (not stored in this repository):
+
+```
+curl -LO https://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-links-ACTIVE.txt
+curl -LO https://raw.githubusercontent.com/shreyagopal/Phishing-Website-Detection-by-Machine-Learning-Techniques/master/DataFiles/1.Benign_list_big_final.csv
+curl -LO https://raw.githubusercontent.com/faizann24/Using-machine-learning-to-detect-malicious-URLs/master/data/data.csv
+cd backend
+python training/train_url_model.py --phishing ../phishing-links-ACTIVE.txt --benign ../1.Benign_list_big_final.csv ../data.csv
+```
+
+PhishTank's `online-valid.csv` can be given to `--phishing` too. It trains
+both models on the same split (under a minute), keeps the one with the lowest
+Brier score, and overwrites `models/url_model.joblib` and `models/url_model.json`.
+
+### Retraining the review model
 
 Download `fake reviews dataset.csv` from https://osf.io/tyue9/ (the dataset is
 not stored in this repository), then:
@@ -375,8 +485,9 @@ python -m pytest
 3. Turn on **Developer mode** (top right).
 4. Click **Load unpacked** and pick the repository folder (the one containing `manifest.json`).
 5. Pin TrustGuard AI from the puzzle-piece menu.
-6. Start the review backend (see *Review backend → Run it*). Without it the
-   extension still works, but the Review score is left out.
+6. Start the backend (see *Review backend → Run it*). Without it the
+   extension still works, but the Review score, the threat feeds and the URL
+   model are left out.
 7. Open a product page on Amazon (a URL with `/dp/XXXXXXXXXX`) or on any other
    shop, wait for it to load, then click the TrustGuard icon. The toolbar badge
    also shows the score.
@@ -394,21 +505,25 @@ extension card. Popup: right-click the popup → *Inspect*.
 manifest.json                   MV3 manifest
 src/shared/config.js            weights, phishing gate, backend URL
 src/shared/score.js             Trust Score formula
-src/modules/phishing.js         Heuristic 1: Phishing & URL Guard (all pages, 11 big shops)
+src/modules/phishing.js         Heuristic 1: Phishing & URL Guard (all pages, 17 shops, online check)
 src/modules/scamAds.js          Heuristic 2: Scam Ad Detector (AdScore)
 src/modules/sellerTrust.js      Heuristic 3: Seller Trust Signals on Amazon (SellerScore)
 src/modules/shopSeller.js       Heuristic 3b: Seller Trust Signals on eBay, Etsy, AliExpress and other shops
 src/modules/productPage.js      product page detection on any shop (structured data)
 src/modules/reviews.js          Fake Review Detector (ReviewScore, calls the backend)
-src/content/banner.js           red warning bar for lookalike domains
+src/content/banner.js           red warning bar for lookalike and reported sites
 src/content/content.js          runs the modules, computes the score
 src/background/service-worker.js stores reports, badge, backend calls
 src/popup/                      popup UI
 tests/                          unit tests (node --test)
-backend/app/main.py             FastAPI app: /predict/reviews, /health
+backend/app/main.py             FastAPI app: /predict/reviews, /check/url, /health
 backend/app/scorers/            rule-based scorer, trained-model scorer
-backend/models/                 trained model (joblib) and its test results
-backend/training/train.py       trains and compares the two pipelines
+backend/app/threat_feeds.py     OpenPhish, PhishTank, Google Safe Browsing
+backend/app/url_features.py     the 34 URL features (training and scoring)
+backend/app/url_model.py        URL model scorer
+backend/models/                 trained models (joblib) and their test results
+backend/training/train.py       trains and compares the two review pipelines
+backend/training/train_url_model.py trains and compares the two URL models
 backend/tests/                  backend tests (pytest)
 ```
 

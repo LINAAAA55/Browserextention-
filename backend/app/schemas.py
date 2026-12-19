@@ -44,3 +44,38 @@ class ReviewResponse(BaseModel):
     reviews: List[ReviewResult]
     scorer: str
     latency_ms: float
+
+
+class UrlRequest(BaseModel):
+    """Only the address of the page: no page content, cookies or history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(..., min_length=1, max_length=config.MAX_URL_CHARS)
+
+    @field_validator("url")
+    @classmethod
+    def web_only(cls, url: str) -> str:
+        url = url.strip().split("#", 1)[0]
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError("only http(s) URLs are checked")
+        return url
+
+
+class FeedResult(BaseModel):
+    listed: bool = Field(..., description="true when a threat feed reports this URL as phishing or malware")
+    sources: List[str] = Field(..., description="Feeds that list it")
+    checked: List[str] = Field(..., description="Feeds that were available and checked")
+    errors: List[str] = []
+
+
+class ModelResult(BaseModel):
+    probability: Optional[float] = Field(None, ge=0, le=1, description="Phishing probability from the URL model")
+    reasons: List[str] = []
+    skipped: Optional[str] = Field(None, description="Why the model was not used (well-known site, no model, ...)")
+
+
+class UrlResponse(BaseModel):
+    feeds: FeedResult
+    model: ModelResult
+    latency_ms: float

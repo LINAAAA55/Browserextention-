@@ -12,6 +12,9 @@
 //  4. On genuine Amazon pages: scan seller descriptions, Q&A and ads for
 //     outbound links, WhatsApp/Telegram/phone numbers and
 //     "contact me off Amazon" or off-platform payment text.
+//  5. Online check (applyOnlineCheck, through the backend): is the URL listed
+//     by a threat feed (OpenPhish, PhishTank, Google Safe Browsing), and how
+//     likely is it phishing according to the URL model?
 self.TrustGuard = self.TrustGuard || {};
 
 (function () {
@@ -79,8 +82,44 @@ self.TrustGuard = self.TrustGuard || {};
       domains: ["jumia.com", "jumia.com.ng", "jumia.co.ke", "jumia.com.tn", "jumia.ma", "jumia.com.eg", "jumia.ci",
         "jumia.com.gh", "jumia.sn", "jumia.ug", "jumia.dz", "jumia.is"],
       contains: ["jumia"], exact: []
-    }
+    },
+    {
+      name: "PayPal",
+      domains: ["paypal.com", "paypal.me", "paypalobjects.com", "paypal-community.com", "paypal.fr", "paypal.de", "paypal.co.uk"],
+      contains: ["paypal"], exact: []
+    },
+    {
+      name: "Carrefour",
+      domains: ["carrefour.fr", "carrefour.com", "carrefour.tn", "carrefour.es", "carrefour.it", "carrefour.be"],
+      contains: ["carrefour"], exact: []
+    },
+    // Tunisian online shops.
+    { name: "Mytek", domains: ["mytek.tn"], contains: ["mytek"], exact: [] },
+    { name: "Tunisianet", domains: ["tunisianet.com.tn"], contains: ["tunisianet"], exact: [] },
+    { name: "SpaceNet", domains: ["spacenet.tn"], contains: [], exact: ["spacenet"] },
+    { name: "MegaPC", domains: ["megapc.tn"], contains: [], exact: ["megapc"] }
   ];
+
+  // Words that fake shop domains put next to the brand name ("amazon-deals",
+  // "paypal-verify", "jumia-promo"), in English and French. A brand name with
+  // none of them and no disguise ("amazon-trees.org", "carrefour-des-arts.fr")
+  // is probably a site about something else, so it only costs a few points.
+  const LURE_WORDS = [
+    "login", "logon", "signin", "verify", "verification", "secure", "security", "account", "update",
+    "confirm", "support", "help", "service", "customer", "care", "refund", "billing", "payment", "invoice",
+    "order", "gift", "card", "prime", "deal", "offer", "promo", "coupon", "discount", "sale", "outlet",
+    "shop", "store", "official", "online", "unlock", "suspend", "alert", "notice", "wallet", "reward",
+    "prize", "winner", "free", "bonus", "claim", "track", "delivery", "shipping", "parcel", "recover",
+    "reset", "password", "center", "centre", "team", "check", "client", "mail", "cash", "best", "cheap",
+    "market", "black", "friday", "auth", "compte", "connexion", "securite", "paiement", "facture",
+    "livraison", "colis", "remboursement", "cadeau", "gagnant", "offre", "soldes", "aide",
+    // short ones only count as a whole word
+    "pay", "app", "web", "id", "my", "vip", "win", "buy", "tn"
+  ];
+
+  function hasLureWord(pieces) {
+    return pieces.some((piece) => LURE_WORDS.some((w) => piece === w || (w.length >= 4 && piece.includes(w))));
+  }
   const BRAND_OF_DOMAIN = new Map();
   for (const brand of SHOP_BRANDS) for (const d of brand.domains) BRAND_OF_DOMAIN.set(d, brand.name);
 
@@ -207,15 +246,26 @@ self.TrustGuard = self.TrustGuard || {};
 
   // Decide whether a host imitates a known shop.
   // Returns null or { brand: "Amazon", name: "amazon", kind, token }.
+  // kind "brand-mention" is the weak case: the name with no lure word and no
+  // disguise (see LURE_WORDS); it is not treated as a lookalike.
   function detectLookalike(host) {
+    const match = findBrand(host);
+    return match && match.kind !== "brand-mention" ? match : null;
+  }
+
+  function findBrand(host) {
     if (officialShopOf(host) || isIpAddress(host)) return null;
     const labels = host.toLowerCase().split(".");
     const suffixLength = registrableDomain(host).split(".").length - 1;
     const named = labels.slice(0, labels.length - suffixLength); // drop the TLD part
 
+    const labelSkeletons = named.map((l) => skeleton(decodeLabel(l)));
+    let mention = null;
+
     for (const rawLabel of named) {
       const label = decodeLabel(rawLabel);
-      const tokens = new Set([label, label.replace(/-/g, ""), ...label.split("-")]);
+      const parts = label.split("-").filter(Boolean);
+      const tokens = new Set([label, label.replace(/-/g, ""), ...parts]);
       for (const token of tokens) {
         if (!token) continue;
         const skel = skeleton(token);
@@ -223,19 +273,39 @@ self.TrustGuard = self.TrustGuard || {};
 
         for (const shop of SHOP_BRANDS) {
           const found = (kind, name) => ({ brand: shop.name, name, token, kind });
+          // The brand name written plainly: a lookalike only with a lure word
+          // around it, or as a whole label of its own ("amazon.verify-account.ru").
+          const plain = (name) => {
+            if (disguised) return found("homoglyph", name);
+            const others = [
+              ...labelSkeletons.flatMap((l) => l.split("-")).flatMap((p) => p.split(name)),
+              ...labelSkeletons.filter((l) => l !== skeleton(label))
+            ].filter(Boolean);
+            if (labelSkeletons.includes(name) || hasLureWord(others)) return found("brand-in-domain", name);
+            return found("brand-mention", name);
+          };
           for (const name of shop.contains) {
-            if (skel.includes(name)) return found(disguised ? "homoglyph" : "brand-in-domain", name);
-            if (name.length >= 6 && skel.length >= name.length - 1 && editDistance(skel, name) === 1) {
+            if (skel.includes(name)) {
+              // One or two letters added to the name ("paypall", "amazons"): a typo-squat.
+              if (!disguised && skel !== name && skel.length <= name.length + 2 && name.length >= 5) return found("typo", name);
+              const result = plain(name);
+              if (result.kind !== "brand-mention") return result;
+              mention = mention || result;
+            } else if (name.length >= 6 && skel.length >= name.length - 1 && editDistance(skel, name) === 1) {
               return found("typo", name);
             }
           }
           for (const name of shop.exact) {
-            if (skel === name) return found(disguised ? "homoglyph" : "brand-in-domain", name);
+            if (skel === name) {
+              const result = plain(name);
+              if (result.kind !== "brand-mention") return result;
+              mention = mention || result;
+            }
           }
         }
       }
     }
-    return null;
+    return mention;
   }
 
   // ---------------------------------------------------------------------------
@@ -416,6 +486,70 @@ self.TrustGuard = self.TrustGuard || {};
   }
 
   // ---------------------------------------------------------------------------
+  // Online check: threat feeds and URL model (backend, POST /check/url)
+  // ---------------------------------------------------------------------------
+
+  // Pages worth sending to the backend: web pages that are not an official
+  // shop and not on the local network (router pages, dev servers).
+  function shouldCheckOnline(location) {
+    if (!/^https?:$/.test(location.protocol)) return false;
+    const host = location.hostname.toLowerCase();
+    if (!host || officialShopOf(host)) return false;
+    if (host === "localhost" || host.endsWith(".local") || host.endsWith(".localhost") || !host.includes(".")) return false;
+    if (/^(10|127)\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) return false;
+    if (/^169\.254\./.test(host) || host.startsWith("[")) return false;
+    return true;
+  }
+
+  // Adds the backend's answer to the result of analyze():
+  //  - a threat feed lists the page: score 0, and the Trust Score is capped
+  //    like on a lookalike domain;
+  //  - URL model probability >= MODEL_HIGH: -35, >= MODEL_MEDIUM: -15,
+  //    lower: shown as info only.
+  // remote: { ok: true, data: <UrlResponse> } or { ok: false } (backend off).
+  function applyOnlineCheck(result, remote, cfg = {}) {
+    const high = cfg.URL_MODEL_HIGH ?? 0.9;
+    const medium = cfg.URL_MODEL_MEDIUM ?? 0.75;
+    const signals = [...result.signals];
+    let score = result.score;
+    const online = { checked: false, reported: false, sources: [], probability: null };
+
+    if (!remote || !remote.ok || !remote.data) {
+      signals.push({ level: "info", text: "Threat feeds and URL model not checked (backend not running)" });
+      return { ...result, signals, online };
+    }
+    const { feeds, model } = remote.data;
+    online.checked = true;
+
+    if (feeds && feeds.listed) {
+      online.reported = true;
+      online.sources = feeds.sources;
+      score = 0;
+      signals.push({ level: "bad", text: `Reported phishing site: listed by ${feeds.sources.join(", ")}` });
+    } else if (feeds && feeds.checked.length) {
+      signals.push({ level: "good", text: `Not reported by ${feeds.checked.join(", ")}` });
+    }
+
+    if (model && typeof model.probability === "number") {
+      const p = model.probability;
+      online.probability = p;
+      const pct = Math.round(p * 100);
+      const why = model.reasons && model.reasons.length ? `: ${model.reasons.join(", ")}` : "";
+      if (p >= high) {
+        score -= 35;
+        signals.push({ level: "bad", text: `URL model: ${pct}% likely phishing${why}` });
+      } else if (p >= medium) {
+        score -= 15;
+        signals.push({ level: "bad", text: `URL model: ${pct}% likely phishing${why}` });
+      } else {
+        signals.push({ level: p >= 0.5 ? "info" : "good", text: `URL model: ${pct}% likely phishing` });
+      }
+    }
+
+    return { ...result, score: Math.max(0, Math.min(100, score)), signals, online };
+  }
+
+  // ---------------------------------------------------------------------------
   // Module
   // ---------------------------------------------------------------------------
 
@@ -429,6 +563,9 @@ self.TrustGuard = self.TrustGuard || {};
     officialShopOf,
     SHOP_BRANDS,
     detectLookalike,
+    findBrand,
+    shouldCheckOnline,
+    applyOnlineCheck,
     skeleton,
     editDistance,
     punycodeDecode,
@@ -456,6 +593,11 @@ self.TrustGuard = self.TrustGuard || {};
           "brand-in-domain": `uses the name "${lookalike.name}" but is not an official ${lookalike.brand} domain`
         }[lookalike.kind];
         out.penalty(100, `Lookalike domain: ${host} ${how}`);
+      } else {
+        const mention = findBrand(host);
+        if (mention) {
+          out.penalty(10, `${host} uses the name "${mention.name}" but is not an official ${mention.brand} domain`);
+        }
       }
 
       checkUrl(location, official, out);

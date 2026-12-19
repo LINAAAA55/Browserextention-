@@ -129,3 +129,85 @@ test("a fake shop domain is named in the signal", () => {
   assert.ok(r.signals.some((s) => s.text.includes("not an official eBay domain")));
   assert.strictEqual(phishing.analyze(loc("https://www.walmart.com/ip/123"), null).shop, "Walmart");
 });
+
+test("PayPal, Carrefour and Tunisian shops: official domains and lookalikes", () => {
+  for (const [host, shop] of Object.entries({
+    "www.paypal.com": "PayPal", "paypal.me": "PayPal", "www.carrefour.tn": "Carrefour",
+    "www.mytek.tn": "Mytek", "www.tunisianet.com.tn": "Tunisianet", "spacenet.tn": "SpaceNet", "megapc.tn": "MegaPC"
+  })) {
+    assert.strictEqual(phishing.officialShopOf(host), shop, host);
+    assert.strictEqual(phishing.detectLookalike(host), null, host);
+  }
+  const cases = {
+    "paypal-secure-login.com": ["PayPal", "brand-in-domain"],
+    "paypa1.com": ["PayPal", "homoglyph"],
+    "paypall.com": ["PayPal", "typo"],
+    "carrefour-cadeau.com": ["Carrefour", "brand-in-domain"],
+    "mytek-promo.online": ["Mytek", "brand-in-domain"],
+    "tunisianet-soldes.shop": ["Tunisianet", "brand-in-domain"],
+    "tunisiant.com": ["Tunisianet", "typo"],
+    "spacenet.tn.verify-account.ru": ["SpaceNet", "brand-in-domain"],
+    "jumia-tn.xyz": ["Jumia", "brand-in-domain"]
+  };
+  for (const [host, [brand, kind]] of Object.entries(cases)) {
+    const r = phishing.detectLookalike(host);
+    assert.ok(r, `${host} should be a lookalike`);
+    assert.deepStrictEqual([r.brand, r.kind], [brand, kind], host);
+  }
+});
+
+test("a brand name with no lure word is not a lookalike", () => {
+  for (const h of ["amazon-trees.org", "amazonrainforest.org", "carrefour-des-arts.fr", "ebay-collectors-club.org"]) {
+    assert.strictEqual(phishing.detectLookalike(h), null, h);
+  }
+  const r = phishing.analyze(loc("https://amazon-trees.org/"), null);
+  assert.strictEqual(r.lookalike, false);
+  assert.strictEqual(r.score, 90);
+  assert.ok(r.signals.some((s) => s.text.includes('uses the name "amazon"')));
+  // With a lure word, the same name is a lookalike again.
+  assert.ok(phishing.detectLookalike("amazon-trees-giftcard.org"));
+  assert.ok(phishing.detectLookalike("amazonsupport.com"));
+});
+
+test("only public web pages that are not official shops are checked online", () => {
+  for (const h of ["https://evil.example.com/login", "http://amazon-trees.org/"]) {
+    assert.strictEqual(phishing.shouldCheckOnline(loc(h)), true, h);
+  }
+  for (const h of ["https://www.amazon.com/dp/X", "http://localhost:3000/", "http://192.168.1.1/",
+                   "http://10.0.0.5/admin", "http://printer.local/", "http://intranet/", "file:///tmp/a.html"]) {
+    assert.strictEqual(phishing.shouldCheckOnline(loc(h)), false, h);
+  }
+});
+
+test("online check: threat feed hit, URL model tiers, backend off", () => {
+  const base = phishing.analyze(loc("https://example.com/"), null);
+  const remote = (feeds, model) => ({ ok: true, data: { feeds, model } });
+  const clean = { listed: false, sources: [], checked: ["OpenPhish", "PhishTank"], errors: [] };
+
+  const listed = phishing.applyOnlineCheck(base, remote(
+    { listed: true, sources: ["OpenPhish"], checked: ["OpenPhish"], errors: [] }, { probability: 0.2, reasons: [] }));
+  assert.strictEqual(listed.score, 0);
+  assert.strictEqual(listed.online.reported, true);
+  assert.ok(listed.signals.some((s) => s.text === "Reported phishing site: listed by OpenPhish"));
+
+  const high = phishing.applyOnlineCheck(base, remote(clean, { probability: 0.97, reasons: ["random-looking domain name"] }));
+  assert.strictEqual(high.score, base.score - 35);
+  assert.ok(high.signals.some((s) => s.level === "bad" && s.text === "URL model: 97% likely phishing: random-looking domain name"));
+  assert.ok(high.signals.some((s) => s.text === "Not reported by OpenPhish, PhishTank"));
+
+  assert.strictEqual(phishing.applyOnlineCheck(base, remote(clean, { probability: 0.8, reasons: [] })).score, base.score - 15);
+  assert.strictEqual(phishing.applyOnlineCheck(base, remote(clean, { probability: 0.6, reasons: [] })).score, base.score);
+  const skipped = phishing.applyOnlineCheck(base, remote(clean, { probability: null, skipped: "well-known site" }));
+  assert.strictEqual(skipped.score, base.score);
+
+  const off = phishing.applyOnlineCheck(base, { ok: false });
+  assert.strictEqual(off.score, base.score);
+  assert.strictEqual(off.online.checked, false);
+  assert.ok(off.signals.some((s) => s.text.includes("backend not running")));
+});
+
+test("a page reported by a threat feed caps the Trust Score at 10", () => {
+  const t = computeTrustScore({ phishing: 0, review: 100, ad: 100, seller: 100 }, { reported: true });
+  assert.strictEqual(t.score, 10);
+  assert.strictEqual(t.gateReason, "reported");
+});
