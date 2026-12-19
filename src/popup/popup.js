@@ -25,7 +25,9 @@ function render(report) {
     return;
   }
 
-  document.getElementById("page-kind").textContent = report.lookalike
+  document.getElementById("page-kind").textContent = report.reported
+    ? "Reported phishing site"
+    : report.lookalike
     ? `Fake ${report.lookalikeBrand || "shop"} site`
     : report.isAmazonProductPage
       ? "Amazon product page"
@@ -36,7 +38,9 @@ function render(report) {
   scoreEl.className = "score " + scoreClass(report.trustScore);
   const gate = document.getElementById("gate-warning");
   gate.hidden = !report.gated;
-  gate.textContent = report.gateReason === "lookalike"
+  gate.textContent = report.gateReason === "reported"
+    ? "Capped at 10: this site is listed by a phishing threat feed"
+    : report.gateReason === "lookalike"
     ? `Capped at 10: this domain imitates ${report.lookalikeBrand || "a known shop"}`
     : "Capped at 30: this site looks like phishing";
   document.getElementById("latency").textContent = `Analysed in ${report.latencyMs} ms`;

@@ -12,6 +12,11 @@
   const isAmazon = page.platform === "amazon";
   const modules = {};
 
+  // Threat feeds and URL model (backend): started first, awaited at the end.
+  const onlineCheck = TG.phishing.shouldCheckOnline(window.location)
+    ? chrome.runtime.sendMessage({ type: "CHECK_URL", url: window.location.href }).catch(() => null)
+    : null;
+
   modules.phishing = TG.phishing.analyze(window.location, document);
   const lookalike = modules.phishing.lookalike;
 
@@ -52,10 +57,22 @@
     modules.review = await TG.reviews.analyze(document);
   }
 
+  let reported = false;
+  if (onlineCheck) {
+    modules.phishing = TG.phishing.applyOnlineCheck(modules.phishing, await onlineCheck, TG.config);
+    reported = modules.phishing.online.reported;
+    if (reported && !lookalike) {
+      TG.showWarningBanner(
+        "TrustGuard: this site is reported for phishing",
+        ` ${window.location.hostname} is listed by ${modules.phishing.online.sources.join(", ")}. Do not sign in, enter card details or download anything here.`
+      );
+    }
+  }
+
   const subScores = Object.fromEntries(
     Object.entries(modules).map(([key, result]) => [key, result.score])
   );
-  const { score, gated, gateReason } = TG.computeTrustScore(subScores, { lookalike });
+  const { score, gated, gateReason } = TG.computeTrustScore(subScores, { lookalike, reported });
 
   const report = {
     url: window.location.href,
@@ -67,6 +84,7 @@
     gated,
     gateReason,
     lookalike,
+    reported,
     modules,
     latencyMs: Math.round(performance.now() - started),
     analyzedAt: new Date().toISOString()

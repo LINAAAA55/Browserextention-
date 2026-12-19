@@ -1,10 +1,11 @@
 // Background service worker:
 //  - stores the latest report per tab (chrome.storage.session) for the popup
 //  - shows the Trust Score on the toolbar badge
-//  - forwards review texts to the FastAPI backend (content scripts cannot call localhost)
+//  - forwards review texts and page addresses to the FastAPI backend (content
+//    scripts cannot call localhost)
 
 importScripts("/src/shared/config.js");
-const { BACKEND_URL, REVIEW_ENDPOINT, BACKEND_TIMEOUT_MS } = self.TrustGuard.config;
+const { BACKEND_URL, REVIEW_ENDPOINT, BACKEND_TIMEOUT_MS, URL_CHECK_ENDPOINT, URL_CHECK_TIMEOUT_MS } = self.TrustGuard.config;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "TRUST_REPORT" && sender.tab) {
@@ -14,6 +15,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "PREDICT_REVIEWS") {
     predictReviews(message.reviews).then(sendResponse);
     return true; // keep the channel open for the async response
+  }
+  if (message.type === "CHECK_URL") {
+    checkUrl(message.url).then(sendResponse);
+    return true;
   }
   return false;
 });
@@ -34,13 +39,24 @@ async function predictReviews(reviews) {
   if (!Array.isArray(reviews) || !reviews.every((r) => typeof r === "string")) {
     return { ok: false, error: "bad request" };
   }
+  return postToBackend(REVIEW_ENDPOINT, { reviews }, BACKEND_TIMEOUT_MS);
+}
+
+// Sends only the page address, without its #fragment, to the local backend,
+// which checks it against the threat feeds and the URL model.
+async function checkUrl(url) {
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return { ok: false, error: "bad request" };
+  return postToBackend(URL_CHECK_ENDPOINT, { url: url.split("#")[0].slice(0, 2048) }, URL_CHECK_TIMEOUT_MS);
+}
+
+async function postToBackend(endpoint, body, timeoutMs) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), BACKEND_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(BACKEND_URL + REVIEW_ENDPOINT, {
+    const res = await fetch(BACKEND_URL + endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reviews }),
+      body: JSON.stringify(body),
       signal: controller.signal
     });
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
