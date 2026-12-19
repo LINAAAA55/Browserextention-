@@ -3,6 +3,29 @@ import os
 from pathlib import Path
 
 
+def _load_env_file(path: Path) -> None:
+    """Read KEY=value lines from backend/.env (kept out of git) into the
+    environment. Variables already set in the shell win."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key.lower().startswith("export "):
+            key = key[7:].strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            os.environ.setdefault(key, value)
+
+
+_load_env_file(Path(__file__).resolve().parent.parent / ".env")
+
+
 def _int(name: str, default: int) -> int:
     try:
         return int(os.environ.get(name, default))

@@ -408,7 +408,12 @@ URL model loaded"`). `/health` shows how many URLs each feed holds, when it
 was last updated, and whether Safe Browsing is on. Addresses are never logged
 or stored.
 
-Settings (environment variables): `TRUSTGUARD_GSB_KEY` (Google Safe Browsing
+**API keys go in `backend/.env`** (copy `backend/.env.example`; `.env` is
+ignored by git, so keys never reach GitHub), for example
+`TRUSTGUARD_GSB_KEY=your-key`, then restart the backend. Variables set in the
+shell take priority over the file.
+
+Settings (environment variables or `backend/.env`): `TRUSTGUARD_GSB_KEY` (Google Safe Browsing
 API key, off when empty), `TRUSTGUARD_PHISHTANK_KEY` (PhishTank application
 key; without one the public download is used, which is rate limited),
 `TRUSTGUARD_OPENPHISH=0` / `TRUSTGUARD_PHISHTANK=0` (turn a feed off),

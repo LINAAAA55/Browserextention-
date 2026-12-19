@@ -121,3 +121,17 @@ def _feed(urls):
     feed = LocalFeed("OpenPhish", "unused", parse_openphish, "/nonexistent", fetch=lambda url: "")
     feed.index = FeedIndex(urls)
     return feed
+
+
+def test_env_file_is_read_without_overriding_the_shell(tmp_path, monkeypatch):
+    from app.config import _load_env_file
+
+    env = tmp_path / ".env"
+    env.write_text('# comment\nTG_TEST_A="from-file"\nexport TG_TEST_B=b\nTG_TEST_C=file\n', encoding="utf-8")
+    monkeypatch.setenv("TG_TEST_C", "shell")
+    monkeypatch.delenv("TG_TEST_A", raising=False)
+    monkeypatch.delenv("TG_TEST_B", raising=False)
+    _load_env_file(env)
+    import os
+    assert os.environ["TG_TEST_A"] == "from-file" and os.environ["TG_TEST_B"] == "b"
+    assert os.environ["TG_TEST_C"] == "shell"
