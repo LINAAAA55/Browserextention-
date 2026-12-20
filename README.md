@@ -29,6 +29,32 @@ weights are scaled up.
 > combined with rule-based signals. The same backend checks page addresses
 > against phishing threat feeds and a URL model (Gradient Boosting).
 
+## Popup: Trust Score, verdict and "why"
+
+The popup shows the combined score with a colored badge, the same color as
+the toolbar badge:
+
+| Trust Score | Badge |
+|---|---|
+| 70–100 | green, "Looks trustworthy" |
+| 40–69 | orange, "Be careful" |
+| 0–39 | red, "High risk" |
+| no detector could score the page | gray, "Not enough data" |
+
+Under it, **Why this score** lists a cap first, if one applied (with the score
+before the cap), then the up to three detectors that cost the most points,
+each with its worst finding. The points are what the detector took off the
+Trust Score: its share of the score (its weight, scaled up when other
+detectors were left out) × (100 − its sub-score).
+
+**What each detector found** has one row per detector with its share of the
+score and its sub-score. Rows with problems open on their own and list every
+finding, problems first; the others show their main finding and open on
+click. Detectors that did not run say why (no reviews, backend offline, ...).
+
+The explanation is computed by `TrustGuard.explainTrustScore`
+(`src/shared/score.js`), tested in `tests/trustScore.test.js`.
+
 ## Phishing & URL Guard
 
 Runs on every page (`src/modules/phishing.js`):

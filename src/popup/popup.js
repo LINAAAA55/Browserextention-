@@ -1,81 +1,105 @@
-// Popup: reads the report the content script produced for the active tab.
-const MODULES = [
-  { key: "review", label: "Review", weight: 0.5 },
-  { key: "phishing", label: "Phishing", weight: 0.2 },
-  { key: "ad", label: "Ad", weight: 0.15 },
-  { key: "seller", label: "Seller", weight: 0.15 }
-];
+// Popup: reads the report the content script produced for the active tab and
+// shows the combined Trust Score, a verdict badge, the main reasons, and what
+// each detector found.
+const TG = self.TrustGuard;
 
 function scoreClass(score) {
   if (typeof score !== "number") return "";
   return score >= 70 ? "good" : score >= 40 ? "mid" : "bad";
 }
 
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function pageKind(report) {
+  if (report.reported) return "Reported phishing site";
+  if (report.lookalike) return `Fake ${report.lookalikeBrand || "shop"} site`;
+  if (report.isAmazonProductPage) return "Amazon product page";
+  if (report.isProductPage) return `Product page · ${report.shop || "shop"}`;
+  return "Phishing check only";
+}
+
+function renderDetector(d, moduleResult) {
+  const li = el("li", d.counted ? "" : "left-out");
+  const details = el("details");
+  // Open the detectors that found problems, so the cause is visible at once.
+  details.open = d.problems.length > 0;
+
+  const summary = el("summary");
+  const row = el("div", "row");
+  row.append(el("span", "name", d.label));
+  const right = el("span", "right");
+  if (d.counted) {
+    right.append(el("span", "share muted", `${Math.round(d.share * 100)}% of score`));
+    right.append(el("span", "score-value " + scoreClass(d.score), String(d.score)));
+  } else {
+    right.append(el("span", "score-value muted", "not counted"));
+  }
+  row.append(right);
+  summary.append(row);
+  summary.append(el("div", "finding " + (d.problems.length ? "bad" : d.counted ? "good" : "muted"), d.summary));
+  details.append(summary);
+
+  const signals = (moduleResult && moduleResult.signals) || [];
+  if (signals.length) {
+    const ul = el("ul", "signals");
+    const order = { bad: 0, info: 1, good: 2 };
+    const sorted = [...signals].sort((a, b) => (order[a.level] ?? 1) - (order[b.level] ?? 1));
+    for (const s of sorted) ul.append(el("li", s.level, s.text));
+    details.append(ul);
+  }
+  li.append(details);
+  return li;
+}
+
 function render(report) {
   const scoreEl = document.getElementById("trust-score");
+  const verdictEl = document.getElementById("verdict");
   const list = document.getElementById("modules");
+  const reasonsEl = document.getElementById("reasons");
   list.replaceChildren();
+  reasonsEl.replaceChildren();
 
   if (!report) {
     document.getElementById("page-kind").textContent = "No data";
     scoreEl.textContent = "--";
-    const li = document.createElement("li");
-    li.textContent = "Reload the page to analyse it.";
-    list.append(li);
+    verdictEl.className = "badge none";
+    verdictEl.textContent = "Not enough data";
+    list.append(el("li", "", "Reload the page to analyse it."));
     return;
   }
 
-  document.getElementById("page-kind").textContent = report.reported
-    ? "Reported phishing site"
-    : report.lookalike
-    ? `Fake ${report.lookalikeBrand || "shop"} site`
-    : report.isAmazonProductPage
-      ? "Amazon product page"
-      : report.isProductPage
-        ? `Product page · ${report.shop || "shop"}`
-        : "Phishing check only";
-  scoreEl.textContent = report.trustScore ?? "--";
-  scoreEl.className = "score " + scoreClass(report.trustScore);
+  const explained = TG.explainTrustScore(report.modules || {}, {
+    lookalike: report.lookalike,
+    reported: report.reported,
+    lookalikeBrand: report.lookalikeBrand
+  });
+  // The stored score is the one the toolbar badge shows; keep them the same.
+  const score = typeof report.trustScore === "number" ? report.trustScore : explained.score;
+  const verdict = TG.trustVerdict(score);
+
+  document.getElementById("page-kind").textContent = pageKind(report);
+  scoreEl.textContent = score ?? "--";
+  scoreEl.className = "score " + scoreClass(score);
+  verdictEl.className = "badge " + verdict.level;
+  verdictEl.textContent = verdict.label;
+
   const gate = document.getElementById("gate-warning");
-  gate.hidden = !report.gated;
-  gate.textContent = report.gateReason === "reported"
-    ? "Capped at 10: this site is listed by a phishing threat feed"
-    : report.gateReason === "lookalike"
-    ? `Capped at 10: this domain imitates ${report.lookalikeBrand || "a known shop"}`
-    : "Capped at 30: this site looks like phishing";
+  gate.hidden = !explained.gated;
+  if (explained.gated) {
+    gate.textContent = `Capped from ${explained.rawScore} to ${score}`;
+  }
+
+  document.getElementById("why-box").hidden = explained.reasons.length === 0;
+  for (const reason of explained.reasons) reasonsEl.append(el("li", "", reason));
+
   document.getElementById("latency").textContent = `Analysed in ${report.latencyMs} ms`;
 
-  for (const { key, label, weight } of MODULES) {
-    const result = report.modules[key];
-    const li = document.createElement("li");
-
-    const row = document.createElement("div");
-    row.className = "row";
-    const name = document.createElement("span");
-    name.textContent = `${label} (×${weight})`;
-    const value = document.createElement("span");
-    value.textContent = result && typeof result.score === "number" ? result.score : "n/a";
-    value.className = "score-value " + scoreClass(result && result.score);
-    row.append(name, value);
-    li.append(row);
-
-    const signals = result ? result.signals : [];
-    if (signals && signals.length) {
-      const ul = document.createElement("ul");
-      ul.className = "signals";
-      // Problems first, so the popup shows why a score dropped before anything else.
-      const order = { bad: 0, info: 1, good: 2 };
-      const sorted = [...signals].sort((a, b) => (order[a.level] ?? 1) - (order[b.level] ?? 1));
-      for (const s of sorted) {
-        const item = document.createElement("li");
-        item.className = s.level;
-        item.textContent = s.text;
-        ul.append(item);
-      }
-      li.append(ul);
-    }
-    list.append(li);
-  }
+  for (const d of explained.detectors) list.append(renderDetector(d, report.modules[d.key]));
 }
 
 (async function init() {

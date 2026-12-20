@@ -28,7 +28,7 @@ async function saveReport(tabId, report) {
 
   const score = report.trustScore;
   const text = typeof score === "number" ? String(score) : "";
-  const color = score == null ? "#888888" : score >= 70 ? "#1e8e3e" : score >= 40 ? "#f29900" : "#d93025";
+  const color = score == null ? "#888888" : score >= 70 ? "#1e8e3e" : score >= 40 ? "#e37400" : "#d93025";
   await chrome.action.setBadgeText({ tabId, text });
   await chrome.action.setBadgeBackgroundColor({ tabId, color });
 }
