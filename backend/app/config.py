@@ -53,6 +53,16 @@ MODEL_PATH = os.environ.get("TRUSTGUARD_MODEL_PATH", str(DEFAULT_MODEL_PATH))
 if MODEL_PATH.lower() in ("", "none", "heuristic"):
     MODEL_PATH = ""
 
+# Models for other languages, used when the file exists (train one with
+# training/train.py --lang ar). Reviews in a language with no model are scored
+# by the rules alone, which cover English, French, Arabic and Tunisian dialect.
+MODELS_DIR = DEFAULT_MODEL_PATH.parent
+OTHER_MODEL_PATHS = {
+    lang: os.environ.get(f"TRUSTGUARD_MODEL_{lang.upper()}_PATH", str(MODELS_DIR / f"review_model_{lang}.joblib"))
+    for lang in ("ar", "fr")
+}
+OTHER_MODEL_PATHS = {lang: p for lang, p in OTHER_MODEL_PATHS.items() if p.lower() not in ("", "none")}
+
 
 # --- Phishing URL check (POST /check/url) ---
 

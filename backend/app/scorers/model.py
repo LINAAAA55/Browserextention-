@@ -23,16 +23,21 @@ genuine. The noisy-OR keeps such a review flagged by the rules, while the model
 adds what the rules cannot see. On the dataset's test split this costs 0.7
 points of accuracy (94.7% -> 94.0%). Pass use_rules=False for the model alone.
 
-The model only learned English. Reviews in another language (other shops,
-other countries) get meaningless model scores, so they are checked with the
-rules alone. The language check passes 99.6% of the English training reviews.
+Each review's language is detected first (app/lang.py: English, French,
+Arabic script, Tunisian Arabizi). The shipped model only learned English, so
+it only sees English reviews. A model for another language can be added
+(training/train.py --lang ar, saved as models/review_model_ar.joblib, or
+TRUSTGUARD_MODEL_AR_PATH / TRUSTGUARD_MODEL_FR_PATH); reviews in a language
+with no model are checked with the rules alone, which cover English, French,
+Arabic and Tunisian dialect.
 """
 import logging
 import math
 import os
 import re
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
+from ..lang import EN, LANGUAGE_NAMES, detect_language
 from .base import ReviewScorer, ScoredReview
 from .heuristic import BIAS, HeuristicScorer, sigmoid
 
@@ -43,35 +48,41 @@ except ImportError:  # pragma: no cover - sklearn is needed to load a model anyw
 
 log = logging.getLogger("trustguard")
 
-LETTER_WORD_RE = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
 NOT_ENGLISH_REASON = "Not in English: checked with the rule signals only"
 
 
-def is_english(text: str) -> bool:
-    """Rough check: Latin script, and at least 20% English function words.
+def no_model_reason(lang: str) -> str:
+    """Reason added to a review whose language has no model."""
+    if lang == "other":
+        return NOT_ENGLISH_REASON
+    return f"In {LANGUAGE_NAMES[lang]}: checked with the rule signals only (no model for this language)"
 
-    Reviews under 6 words are too short to tell and count as English.
-    """
-    words = [w.lower() for w in LETTER_WORD_RE.findall(text)]
-    if not words:
-        return True
-    if any(ord(ch) > 0x24F for w in words for ch in w):  # beyond Latin letters
-        return False
-    if len(words) < 6:
-        return True
-    return sum(w in STOP_WORDS for w in words) / len(words) >= 0.2
+
+def is_english(text: str) -> bool:
+    """True when the review goes to the English model (see lang.detect_language)."""
+    return detect_language(text) == EN
+
 
 FAKE_LABELS = (1, True, "fake", "FAKE", "CG", "cg", "computer-generated")
 
 
+def _fake_index(pipeline: Any) -> int:
+    classes = list(getattr(pipeline, "classes_", [0, 1]))
+    return next((classes.index(c) for c in FAKE_LABELS if c in classes), len(classes) - 1)
+
+
 class ModelScorer(ReviewScorer):
-    def __init__(self, pipeline: Any, name: str = "model", use_rules: bool = True):
+    """The English model (pipeline), plus optional models for other languages (others: {"ar": pipeline})."""
+
+    def __init__(self, pipeline: Any, name: str = "model", use_rules: bool = True, others: Optional[Dict[str, Any]] = None):
         self.pipeline = pipeline
         self.name = name
         self.use_rules = use_rules
         self.explainer = HeuristicScorer()
-        classes = list(getattr(pipeline, "classes_", [0, 1]))
-        self.fake_index = next((classes.index(c) for c in FAKE_LABELS if c in classes), len(classes) - 1)
+        self.fake_index = _fake_index(pipeline)
+        self.models: Dict[str, "ModelScorer"] = {EN: self}
+        for lang, other in (others or {}).items():
+            self.models[lang] = ModelScorer(other, name=f"{name}:{lang}", use_rules=use_rules)
 
     def _probabilities(self, reviews: List[str], features: Any = None) -> List[float]:
         # With the features already computed, call the last step directly (saves a second transform).
@@ -123,48 +134,77 @@ class ModelScorer(ReviewScorer):
             out.append([name for _, name in contrib[:k]])
         return out
 
+    def _model_scores(self, texts: List[str]):
+        """Model probability and top words for texts that all go to this model."""
+        explainer = self._explainer()
+        if explainer is not None:
+            features = explainer[0].transform(texts)
+            return self._probabilities(texts, features), self._top_words(features)
+        return self._probabilities(texts), [[] for _ in texts]
+
     def score(self, reviews: List[str]) -> List[ScoredReview]:
-        english = [i for i, r in enumerate(reviews) if is_english(r)]
+        langs = [detect_language(r) for r in reviews]
         probs: List[Optional[float]] = [None] * len(reviews)
         top_words: List[List[str]] = [[] for _ in reviews]
-        if english:
-            texts = [reviews[i] for i in english]
-            explainer = self._explainer()
-            if explainer is not None:
-                features = explainer[0].transform(texts)
-                model_probs, words = self._probabilities(texts, features), self._top_words(features)
-            else:
-                model_probs, words = self._probabilities(texts), [[] for _ in texts]
-            for k, i in enumerate(english):
+        for lang, model in self.models.items():
+            idx = [i for i, l in enumerate(langs) if l == lang]
+            if not idx:
+                continue
+            model_probs, words = model._model_scores([reviews[i] for i in idx])
+            for k, i in enumerate(idx):
                 probs[i], top_words[i] = model_probs[k], words[k]
 
         out = []
-        for prob, (adjustment, reasons), words in zip(probs, self.explainer.rules(reviews), top_words):
+        for lang, prob, (adjustment, reasons), words in zip(langs, probs, self.explainer.rules(reviews), top_words):
             reasons = list(reasons)
-            if prob is None:  # not English: the rules alone
+            if prob is None:  # no model for this language: the rules alone
                 rules_prob = sigmoid(BIAS + adjustment)
-                out.append(ScoredReview(fake_probability=round(rules_prob, 3), reasons=reasons + [NOT_ENGLISH_REASON]))
+                out.append(ScoredReview(fake_probability=round(rules_prob, 3), reasons=reasons + [no_model_reason(lang)]))
                 continue
             if prob >= 0.5:
-                reasons.insert(0, "Reads like computer-generated text" + (" (" + ", ".join(words) + ")" if words else ""))
+                # The English model learned computer-generated text; other models learn from their own dataset.
+                label = "Reads like computer-generated text" if lang == EN else "Worded like the fake reviews the model learned"
+                reasons.insert(0, label + (" (" + ", ".join(words) + ")" if words else ""))
             rules_prob = sigmoid(BIAS + adjustment) if self.use_rules else 0.0
             combined = 1 - (1 - prob) * (1 - rules_prob)
             out.append(ScoredReview(fake_probability=round(combined, 3), reasons=reasons or ["No warning signs found"]))
         return out
 
 
-def load_scorer(model_path: Optional[str] = None, loader: Optional[Callable[[str], Any]] = None) -> ReviewScorer:
-    """Return the trained model if one is configured and loads, else the heuristic scorer."""
+def _load(path: str, loader: Optional[Callable[[str], Any]]) -> Any:
+    if loader is None:
+        import joblib  # only needed once a model exists
+
+        loader = joblib.load
+    pipeline = loader(path)
+    log.info("Loaded review model from %s", path)
+    return pipeline
+
+
+def load_scorer(
+    model_path: Optional[str] = None,
+    loader: Optional[Callable[[str], Any]] = None,
+    other_paths: Optional[Dict[str, str]] = None,
+) -> ReviewScorer:
+    """Return the trained model if one is configured and loads, else the heuristic scorer.
+
+    other_paths: {"ar": path, "fr": path} for models of other languages; a
+    missing file is skipped (those reviews get the rules alone).
+    """
+    others: Dict[str, Any] = {}
+    for lang, path in (other_paths or {}).items():
+        if path and os.path.exists(path):
+            try:
+                others[lang] = _load(path, loader)
+            except Exception:
+                log.exception("Could not load %s, %s reviews get the rules alone", path, lang)
     if model_path and os.path.exists(model_path):
         try:
-            if loader is None:
-                import joblib  # only needed once a model exists
-
-                loader = joblib.load
-            pipeline = loader(model_path)
+            pipeline = _load(model_path, loader)
             name = "model:" + os.path.splitext(os.path.basename(model_path))[0]
-            log.info("Loaded review model from %s", model_path)
-            return ModelScorer(pipeline, name=name)
+            if others:
+                name += "+" + "+".join(sorted(others))
+            return ModelScorer(pipeline, name=name, others=others)
         except Exception:  # a broken model file must not take the backend down
             log.exception("Could not load %s, using the heuristic scorer", model_path)
     elif model_path:

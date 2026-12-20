@@ -30,7 +30,7 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 
-scorer = load_scorer(config.MODEL_PATH)
+scorer = load_scorer(config.MODEL_PATH, other_paths=config.OTHER_MODEL_PATHS)
 scorer.score(["warm-up"])  # the first call is slower; pay it at startup, not on a user's page
 
 url_model = load_url_model(config.URL_MODEL_PATH)
