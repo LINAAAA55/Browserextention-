@@ -48,12 +48,21 @@ self.TrustGuard = self.TrustGuard || {};
     '[class*="review" i][class*="comment" i]'
   ].join(", ");
 
-  // Amazon text that sits inside the review body but is not written by the reviewer.
+  // Amazon text that sits inside the review body but is not written by the reviewer
+  // (English, French on amazon.fr, Arabic on amazon.eg / .sa / .ae).
   const NOISE = [
     /The media could not be loaded\.?/gi,
     /\bRead more\b/gi,
     /\bTranslate review to [A-Za-z]+\b/gi,
-    /\bReport( abuse)?\b/gi
+    /\bReport( abuse)?\b/gi,
+    /Le contenu (multimédia|vidéo) n'a pas pu être chargé\.?/gi,
+    /\bLire la suite\b/gi,
+    /\bTraduire (l'|cet )avis en \S+/gi,
+    /\bSignaler( un abus)?\b/gi,
+    /تعذر تحميل الوسائط\.?/g,
+    /اقرأ المزيد/g,
+    /ترجمة (المراجعة|التقييم) إلى \S+/g,
+    /الإبلاغ عن (إساءة|إساءة استخدام)/g
   ];
 
   // How many examples of suspicious reviews the popup lists.
@@ -174,7 +183,8 @@ self.TrustGuard = self.TrustGuard || {};
     for (const r of suspicious.slice(0, SHOWN_EXAMPLES)) {
       const pct = Math.round(r.fake_probability * 100);
       const why = (r.reasons || []).slice(0, 2).join("; ");
-      signals.push({ level: "bad", text: `"${preview(reviews[r.index] || "")}" (${pct}% fake): ${why}` });
+            // \u2068...\u2069 isolate the quote, so an Arabic (right-to-left) review does not reorder the English around it.
+      signals.push({ level: "bad", text: `"\u2068${preview(reviews[r.index] || "")}\u2069" (${pct}% fake): ${why}` });
     }
     signals.push({ level: "info", text: `Based on ${results.length} reviews shown on this page (${data.scorer || "backend"})` });
 

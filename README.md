@@ -375,12 +375,6 @@ weight in log-odds (rules probability = sigmoid(−2.2 + sum of the weights)):
 | Mentions downsides as well as upsides | −0.5 |
 | Long review with concrete details (numbers) | −0.4 |
 
-**Other languages:** the model only learned English, so reviews in another
-language (checked by script and by the share of English function words) get
-the rules alone, with the reason "Not in English: checked with the rule
-signals only". The check lets through 99.6% of the English training reviews.
-The rules include some French, German and Spanish hype words.
-
 The reasons shown for each review are the rules that fired, plus "Reads like
 computer-generated text" with the words that pushed the model most when the
 model alone rates it 50% or more.
@@ -389,6 +383,69 @@ If the model file is missing or cannot be loaded (for example with another
 scikit-learn version), the backend logs it and uses the rules alone
 (`scorer` is then `heuristic-v1`). Check which one
 is running at http://localhost:8000/health.
+
+### Languages: English, French, Arabic and Tunisian dialect
+
+Each review's language is detected first (`backend/app/lang.py`):
+
+| Detected as | How |
+|---|---|
+| Arabic (`ar`): Modern Standard Arabic or a dialect, in Arabic script | half the letters or more are Arabic |
+| Tunisian Arabizi (`ar-Latn`): dialect in Latin letters, with digits for Arabic sounds ("3jebni", "sa7a", "behi barcha") | 20% of the words or more are Tunisian words or Arabizi spellings |
+| French (`fr`) | share of French function words (le, la, est, très, ...) and accents |
+| English (`en`) | share of English function words; reviews under 4 words with no French or Tunisian word |
+
+Every text is normalised before the rules run: Arabic letter variants unified
+(أ إ آ → ا, ة → ه, ى → ي), diacritics and tatweel removed, and stretched letters
+cut ("رااائع" → "رائع", "suuuper" → "super"). Arabic and Arabizi attach
+articles and pronouns to words, so their word counts are scaled by 1.3 before
+the length rules.
+
+**The rules work in all four.** Each signal in the table above has its own
+word lists and patterns for English, French, Arabic (Modern Standard, Tunisian
+and Gulf wording) and Arabizi, and all of them are checked on every review,
+because one review often mixes languages ("produit behi barcha, je
+recommande"). For example:
+
+| Signal | French | Arabic | Tunisian Arabizi |
+|---|---|---|---|
+| Hype | parfait, génial, je recommande, au top | رائع، ممتاز، خرافي، أنصح به، خمس نجوم | hayel, mrigel, nensa7kom |
+| Given for the review | reçu gratuitement, en échange d'un avis | مجانا مقابل تقييمي | blech m9abel commentaire |
+| Advert | n'hésitez pas, foncez, commandez | لا تترددوا، اطلبوه الآن، مش باش تندم | ma tetraddech, mech bech tendem |
+| Contact details | contactez-moi, en privé | واتساب، راسلني، تواصل معي | inbox, whatsapp |
+| Downsides | mais, dommage, par contre, déçu | لكن، للأسف، مشكلة، أما، ماخدمش | ama, mouch, khayeb, ma5edmetch |
+| Use over time | après deux semaines, depuis 3 mois | بعد أسبوع، منذ شهرين، استعملته جمعتين | ba3d jem3a, 3andi chhar |
+
+**Models.** The shipped model only learned English, so only English reviews go
+to it. French, Arabic and Arabizi reviews get the rules alone, with the reason
+"In French: checked with the rule signals only (no model for this language)".
+A model for another language is used as soon as its file exists
+(`models/review_model_ar.joblib`, `models/review_model_fr.joblib`, or
+`TRUSTGUARD_MODEL_AR_PATH` / `TRUSTGUARD_MODEL_FR_PATH`); see *Retraining the
+review model*.
+
+**Why no Arabic model is shipped.** The two public Arabic fake review datasets
+were tried with the same TF-IDF + Logistic Regression pipeline:
+
+| Trained on | Tested on | ROC AUC |
+|---|---|---|
+| [AFRD](https://github.com/qandos-git/AFRD-arabic-fake-reviews-dataset) (1,728 hotel, restaurant and product reviews, Saudi) | 20% of AFRD | 0.93 |
+| AFRD | [RiyFR](https://github.com/nuraalkorbi/RiyFR) (850 Google Maps reviews, Saudi) | 0.50 |
+| RiyFR | AFRD | 0.52 |
+
+On its own dataset the model looks good, but on the other one it is no better
+than chance: it learned how each dataset was written, not what makes a review
+fake. It would give random scores on a real Tunisian shop. AFRD also has no
+licence, so a model trained on it cannot be published in this repository. No
+public French fake review dataset was found.
+
+**Checked on real Tunisian text.** On the 17,065 genuine Facebook comments of
+the [Tunisian Sentiment Analysis Corpus](https://github.com/fbougares/TSAC)
+(Arabic script and Arabizi), the rules flag 0.1% as suspicious (mean fake
+probability 0.15). On AFRD and RiyFR the rules flag almost nothing either way
+(ROC AUC 0.45 and 0.57): those fakes are long, fluent reviews that people
+wrote on purpose, which no wording rule can spot, the same limit the rules
+have in English.
 
 ### API: URL check
 
@@ -449,6 +506,22 @@ python training/train.py "path/to/fake reviews dataset.csv"
 It trains both pipelines on the same 80/20 split (about a minute), prints
 their reports, and overwrites `models/review_model.joblib` and
 `models/review_model.json`. Restart the backend to use the new model.
+
+**Arabic or French model.** Any labelled file works (CSV or Excel, a text
+column such as `text` or `review_text`, a label column where the fake class is
+`1`, `fake`, `deceptive` or `CG`). Give one or more files, and optionally
+`--test` files from another dataset to see whether the model generalises:
+
+```
+python training/train.py --lang ar AFRD.xlsx "RiyFR.ar - Training.csv"
+python training/train.py --lang ar AFRD.xlsx --test "RiyFR.ar - Training.csv"
+```
+
+The text is normalised the same way as for the rules. The model is saved as
+`models/review_model_ar.joblib` (or `_fr`) with its report next to it, and the
+backend uses it for reviews in that language after a restart (`/health`
+shows `scorer: model:review_model+ar`). Check the licence of the dataset
+before publishing a model trained on it.
 
 To use another file, set `TRUSTGUARD_MODEL_PATH` (macOS / Linux:
 `TRUSTGUARD_MODEL_PATH=other.joblib uvicorn app.main:app --port 8000`;
@@ -518,6 +591,7 @@ src/popup/                      popup UI
 tests/                          unit tests (node --test)
 backend/app/main.py             FastAPI app: /predict/reviews, /check/url, /health
 backend/app/scorers/            rule-based scorer, trained-model scorer
+backend/app/lang.py             language detection (en, fr, ar, Tunisian Arabizi) and text normalisation
 backend/app/threat_feeds.py     OpenPhish, PhishTank, Google Safe Browsing
 backend/app/url_features.py     the 34 URL features (training and scoring)
 backend/app/url_model.py        URL model scorer

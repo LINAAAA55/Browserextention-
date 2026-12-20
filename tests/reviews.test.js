@@ -35,6 +35,13 @@ test("review texts are cleaned and de-duplicated", () => {
   assert.deepStrictEqual([...reviews.extractReviews(doc)], ["Good kettle.", "Nice lamp", "Très bon produit"]);
 });
 
+test("French and Arabic Amazon page text is removed from reviews", () => {
+  const doc = fakeDoc({
+    [BODY]: ["Bonne qualité, livraison rapide. Lire la suite Signaler", "منتج ممتاز والتوصيل سريع اقرأ المزيد"]
+  });
+  assert.deepStrictEqual([...reviews.extractReviews(doc)], ["Bonne qualité, livraison rapide.", "منتج ممتاز والتوصيل سريع"]);
+});
+
 test("long reviews are cut and the count is capped", () => {
   const { MAX_REVIEWS, MAX_REVIEW_CHARS } = ctx.TrustGuard.config;
   const many = Array.from({ length: MAX_REVIEWS + 10 }, (_, i) => `Review number ${i} ` + "x".repeat(3000));
@@ -68,7 +75,7 @@ test("uses the backend ReviewScore and explains suspicious reviews", async () =>
   assert.strictEqual(r.score, 64);
   const bad = r.signals.filter((s) => s.level === "bad").map((s) => s.text);
   assert.strictEqual(bad[0], "1 of 3 reviews look fake");
-  assert.strictEqual(bad[1], '"Great!!! Best ever!!!" (93% fake): Very short and generic praise; Many exclamation marks');
+  assert.strictEqual(bad[1], '"\u2068Great!!! Best ever!!!\u2069" (93% fake): Very short and generic praise; Many exclamation marks');
 });
 
 test("all genuine: a good signal", async () => {

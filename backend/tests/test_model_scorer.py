@@ -99,7 +99,7 @@ def test_shipped_model_separates_reviews():
 
 
 def test_only_english_reviews_go_to_the_model():
-    from app.scorers.model import NOT_ENGLISH_REASON, is_english
+    from app.scorers.model import is_english
 
     assert is_english("The shoes fit well but the sole wore out after two months.")
     assert is_english("Great!")
@@ -121,5 +121,5 @@ def test_only_english_reviews_go_to_the_model():
     out_en, out_fr = ModelScorer(model).score([english, french])
     assert model.seen == [english]
     assert out_en.fake_probability >= 0.9
-    assert out_fr.reasons[-1] == NOT_ENGLISH_REASON
+    assert out_fr.reasons[-1] == "In French: checked with the rule signals only (no model for this language)"
     assert out_fr.fake_probability < 0.5
