@@ -14,19 +14,27 @@
   <section class="score-box">
     <div id="trust-score" class="score">--</div>
     <div class="muted">Trust Score / 100</div>
-    <div id="gate-warning" class="warning" hidden>Capped: this site looks like phishing</div>
+    <div id="verdict" class="badge none">Not enough data</div>
+    <div id="gate-warning" class="warning" hidden></div>
+  </section>
+
+  <section id="why-box" hidden>
+    <h2>Why this score</h2>
+    <ul id="reasons" class="reasons"></ul>
   </section>
 
   <section>
-    <h2>Sub-scores</h2>
+    <h2>What each detector found</h2>
     <ul id="modules" class="modules"></ul>
   </section>
 
   <footer class="muted">
-    <div>TrustScore = 0.50 Review + 0.20 Phishing + 0.15 Ad + 0.15 Seller</div>
+    <div>TrustScore = 0.50 Reviews + 0.20 Phishing + 0.15 Ads + 0.15 Seller. Detectors that did not run are left out and the others scaled up.</div>
     <div id="latency"></div>
   </footer>
 
+  <script src="../shared/config.js"></script>
+  <script src="../shared/score.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
