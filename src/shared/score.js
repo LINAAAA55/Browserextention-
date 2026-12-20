@@ -2,6 +2,7 @@
 self.TrustGuard = self.TrustGuard || {};
 
 // options.lookalike: true when the Phishing module found a lookalike domain.
+// options.reported: true when a threat feed lists the page as phishing.
 TrustGuard.computeTrustScore = function (subScores, options = {}) {
   const { WEIGHTS, PHISHING_GATE_THRESHOLD, GATE_CAP, LOOKALIKE_CAP } = TrustGuard.config;
 
@@ -23,7 +24,10 @@ TrustGuard.computeTrustScore = function (subScores, options = {}) {
   // Phishing acts as a gate that caps the score.
   let gateReason = null;
   const phishing = subScores.phishing;
-  if (options.lookalike) {
+  if (options.reported) {
+    score = Math.min(score, LOOKALIKE_CAP);
+    gateReason = "reported";
+  } else if (options.lookalike) {
     score = Math.min(score, LOOKALIKE_CAP);
     gateReason = "lookalike";
   } else if (typeof phishing === "number" && phishing < PHISHING_GATE_THRESHOLD) {
